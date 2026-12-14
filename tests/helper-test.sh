@@ -135,7 +135,7 @@ JSON
     exit 0
   fi
   cat <<'JSON'
-{"data":{"viewer":{"login":"octocat","databaseId":123,"repositories":{"nodes":[{"name":"hello","nameWithOwner":"octocat/hello","url":"https://github.com/octocat/hello","isArchived":false,"isFork":false,"stargazerCount":42,"updatedAt":"2026-01-01T00:00:00Z","issues":{"totalCount":3},"pullRequests":{"totalCount":2}},{"name":"old","nameWithOwner":"octocat/old","url":"https://github.com/octocat/old","isArchived":true,"isFork":false,"stargazerCount":1,"updatedAt":"2020-01-01T00:00:00Z","issues":{"totalCount":0},"pullRequests":{"totalCount":0}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}},"rateLimit":{"remaining":4999,"resetAt":"2026-01-01T01:00:00Z","cost":1}}}
+{"data":{"viewer":{"login":"octocat","databaseId":123,"repositories":{"nodes":[{"name":"hello","nameWithOwner":"octocat/hello","url":"https://github.com/octocat/hello","isArchived":false,"isFork":false,"stargazerCount":42,"updatedAt":"2026-01-01T00:00:00Z","issues":{"totalCount":3},"pullRequests":{"totalCount":2},"defaultBranchRef":{"name":"release/preview#1%","target":{"oid":"0123456789abcdef0123456789abcdef01234567"}}},{"name":"old","nameWithOwner":"octocat/old","url":"https://github.com/octocat/old","isArchived":true,"isFork":false,"stargazerCount":1,"updatedAt":"2020-01-01T00:00:00Z","issues":{"totalCount":0},"pullRequests":{"totalCount":0}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}},"rateLimit":{"remaining":4999,"resetAt":"2026-01-01T01:00:00Z","cost":1}}}
 JSON
   exit 0
 fi
@@ -190,6 +190,8 @@ sort "$GH_TEST_LOG" >"$sandbox/actions-baseline-calls"
 [[ $(stat -c %a "$XDG_STATE_HOME/omarchy-github") == 700 ]] || fail "refresh did not prepare a private dismissal directory for watchers"
 assert_jq '.state == "ready" and .login == "octocat"' "$out" "ready state"
 assert_jq '.repositories|length == 1 and .[0].issues == 3 and .[0].prs == 2 and .[0].stars == 42 and .[0].activeActions == 1' "$out" "repository metrics"
+assert_jq '.repositories[0] | .defaultBranch == "release/preview#1%" and .latestCommit == "0123456789abcdef0123456789abcdef01234567"' "$out" "repository default branch and latest commit"
+grep -q 'repositories(first:100.*defaultBranchRef { name target { oid } }' "$GH_TEST_LOG" || fail "shortcut data was not fetched in the repository query"
 assert_jq '.notifications|length == 2 and .[0].url == "https://github.com/octocat/hello/pull/7" and .[1].url == "https://github.com/octocat/hello"' "$out" "type-aware notification conversion and fallback"
 assert_jq '.reviewRequests|length == 1 and .[0].repository == "octocat/hello"' "$out" "review requests"
 assert_jq '(.assignedIssues|length == 1) and (.assignedIssues[0].url|endswith("/issues/8"))' "$out" "assigned issues"
@@ -298,6 +300,7 @@ grep -q 'ownerAffiliations:OWNER,affiliations:OWNER,' "$GH_TEST_LOG" || fail "de
 : >"$GH_TEST_LOG"
 out_scoped=$(PATH="$sandbox:$PATH" "$HELPER" --action-scan off --repository-scope organizations)
 assert_jq '.repositoryScope == "organizations" and (.repositories|length) == 2 and ([.repositories[].nameWithOwner]|index("acme/work") != null)' "$out_scoped" "organization scope includes organization repositories"
+assert_jq '.repositories[] | select(.nameWithOwner == "acme/work") | .defaultBranch == "" and .latestCommit == ""' "$out_scoped" "a repository with no default ref has no branch or commit destination"
 grep -q 'ownerAffiliations:\[OWNER,ORGANIZATION_MEMBER\],affiliations:\[OWNER,ORGANIZATION_MEMBER\],' "$GH_TEST_LOG" || fail "organization scope did not apply both repository affiliation filters"
 if grep -q 'ownerAffiliations:OWNER,' "$GH_TEST_LOG"; then fail "owned affiliation used despite the organization scope"; fi
 

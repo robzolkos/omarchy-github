@@ -17,7 +17,7 @@ The dashboard is ordered by urgency so the most actionable work appears first:
 - **Assigned issues** — keep track of open issues assigned to you
 - **Active GitHub Actions** — monitor queued, pending, requested, waiting, and running workflows
 - **Recent workflow failures** — jump directly to failed, timed-out, or action-required runs. A later success in the same workflow, source branch (including forks), and trigger hides older failures without extra API requests.
-- **Repositories** — browse the repositories you own, and optionally those you reach through an organization, with open issue, open PR, star, and active workflow counts
+- **Repositories** — browse the repositories you own, and optionally those you reach through an organization, with activity counts and shortcuts to pull requests, the default branch, and its latest commit.
 
 Repository search, metric filters, and sorting make even large GitHub accounts manageable. Filter to repositories with issues, PRs, stars, or active Actions, then sort by the metric that matters.
 
@@ -106,6 +106,7 @@ omarchy plugin remove robzolkos.github
 | Right or middle click Octocat | Refresh |
 | Click a row | Open it on GitHub; notification rows are also marked read |
 | Gear button in the panel header | Open the settings page |
+| Branch, pull request, and commit buttons on a repository | Open that view on GitHub |
 | Check button on a notification | Mark the thread read immediately, then confirm with GitHub |
 | **Mark all read** in the notifications footer | Arm the bulk mark-as-read |
 | **Confirm?** on the armed button | Mark every notification on screen read |
@@ -113,6 +114,7 @@ omarchy plugin remove robzolkos.github
 | `Enter` / `Space` | Open the highlighted row |
 | `m` | Mark the highlighted notification read |
 | Check button on a failed run or red PR check, or `d` on the highlighted row | Dismiss that failure locally |
+| `b` / `p` / `c` | Open the highlighted repository's default branch, pull requests, or latest commit |
 | `/` | Focus repository search |
 | `r` | Refresh |
 | `Escape` in search | Clear search and return to row navigation |

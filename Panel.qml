@@ -137,6 +137,28 @@ Panel {
     if (selectedTarget.kind === "failure" || (selectedTarget.kind === "mypull" && github.isBrokenCheck(selectedTarget.row.checks)))
       github.dismissFailure(selectedTarget.row.dismissalKey)
   }
+  function repoLink(repo, kind) {
+    // GitHub-supplied data is not a URL template. Only append to a canonical
+    // repository URL, then pass the result through the usual launcher policy.
+    var base = String((repo && repo.url) || "")
+    var match = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/([A-Za-z0-9_.-]+)$/.exec(base)
+    if (!match || match[0] !== base || match[1] === "." || match[1] === "..") return ""
+    if (kind === "pulls") return base + "/pulls"
+    var commit = String(repo.latestCommit || "")
+    if (kind === "commit" && /^[0-9a-f]{40}$/.test(commit)) return base + "/commit/" + commit
+    if (kind === "branch") {
+      var segments = String(repo.defaultBranch || "").split("/")
+      if (segments.some(function(segment) {
+        return segment === "" || segment === "." || segment === ".." || /[\\\u0000-\u001f\u007f]/.test(segment)
+      })) return ""
+      try { return base + "/tree/" + segments.map(encodeURIComponent).join("/") }
+      catch (error) { return "" }
+    }
+    return ""
+  }
+  function openSelectedRepoLink(kind) {
+    if (selectedTarget && selectedTarget.kind === "repository") openUrl(repoLink(selectedTarget.row, kind))
+  }
   function applyPanelWheel(event) {
     if (!panelFlick || (sortPicker && sortPicker.popupOpen)) return false
     var maxY = Math.max(0, panelFlick.contentHeight - panelFlick.height)
@@ -348,6 +370,7 @@ Panel {
 
     PanelKeyCatcher {
       id: keyCatcher
+      objectName: "dashboardKeys"
       anchors.fill: parent
       // Settings controls own their native focus chain and keys. The settings
       // page carries its own Escape handler to return to the dashboard.
@@ -363,11 +386,14 @@ Panel {
         else search.forceActiveFocus()
       }
       onTextKey: function(text) {
-        if (root.settingsOpen) return
+        if (keyCatcher.blocked) return
         if (text === "r" || text === "R") github.refresh()
         else if (text === "/") Qt.callLater(function() { search.forceActiveFocus() })
         else if (text === "m" || text === "M") root.markSelectedRead()
         else if (text === "d" || text === "D") root.dismissSelectedFailure()
+        else if (text === "b" || text === "B") root.openSelectedRepoLink("branch")
+        else if (text === "p" || text === "P") root.openSelectedRepoLink("pulls")
+        else if (text === "c" || text === "C") root.openSelectedRepoLink("commit")
       }
 
       // Rotating the key catcher flips both pages together as one card.
@@ -709,6 +735,7 @@ Panel {
 
           TextField {
             id: search
+            objectName: "repositorySearch"
             width: parent.width
             foreground: root.foreground
             placeholderText: "Filter repositories  /"
@@ -1475,6 +1502,7 @@ Panel {
 
   component RepoRow: CursorSurface {
     id: repoRow
+    objectName: "repositoryRow"
     property var repo: null
     property int rowIndex: 0
     readonly property string cursorKey: root.targetKey("repository", repo, rowIndex)
@@ -1500,10 +1528,12 @@ Panel {
       spacing: Style.space(8)
       ColumnLayout {
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         spacing: Style.space(2)
         Text {
           Layout.fillWidth: true
           text: repoRow.repo ? repoRow.repo.nameWithOwner : ""
+          textFormat: Text.PlainText
           color: root.foreground
           font.family: root.fontFamily
           font.pixelSize: Style.font.body
@@ -1521,10 +1551,31 @@ Panel {
             parts.push("updated " + root.relativeTime(repoRow.repo.updatedAt))
             return parts.join("  ·  ")
           }
+          textFormat: Text.PlainText
           color: root.dim
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           elide: Text.ElideRight
+        }
+      }
+      Repeater {
+        model: [
+          { kind: "branch", icon: "󰘬", tip: "Open the default branch (B)" },
+          { kind: "pulls", icon: "", tip: "Open pull requests (P)" },
+          { kind: "commit", icon: "󰜘", tip: "Open the latest commit (C)" }
+        ]
+        PanelActionButton {
+          required property var modelData
+          readonly property string link: root.repoLink(repoRow.repo, modelData.kind)
+          objectName: "repositoryLink-" + modelData.kind
+          visible: link !== ""
+          iconText: modelData.icon
+          tooltipText: modelData.tip
+          foreground: root.dim
+          hoverColor: Commons.Color.accent
+          fontFamily: root.fontFamily
+          bordered: false
+          onClicked: root.openUrl(link)
         }
       }
     }
