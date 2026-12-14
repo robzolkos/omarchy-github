@@ -89,10 +89,15 @@ auto_one=$(OMARCHY_GITHUB_NOW=1100 run --automatic --refresh-interval 300)
 auto_two=$(OMARCHY_GITHUB_NOW=1100 run --automatic --refresh-interval 300)
 assert_jq '.state == "ready" and .login == "octocat"' "$auto_one" "automatic cache restore"
 assert_jq '.state == "ready" and .login == "octocat"' "$auto_two" "repeated automatic startup"
+[[ $auto_one == "$out" && $auto_two == "$out" ]] || fail "fresh automatic refresh did not return the cached snapshot"
 [[ $(api_count) -eq 0 && $(auth_count) -eq 2 ]] || fail "fresh automatic startup crossed its network gate"
 manual=$(OMARCHY_GITHUB_NOW=1100 run)
 assert_jq '.state == "ready"' "$manual" "manual freshness bypass"
 [[ $(api_count) -gt 0 ]] || fail "manual refresh did not bypass ordinary freshness"
+: >"$GH_TEST_LOG"
+expired=$(OMARCHY_GITHUB_NOW=1400 run --automatic --refresh-interval 300)
+assert_jq '.state == "ready"' "$expired" "automatic refresh at expiry"
+[[ $(api_count) -gt 0 ]] || fail "automatic refresh did not fetch at expiry"
 
 # A cache is never presented under missing or different credentials.
 : >"$GH_TEST_LOG"

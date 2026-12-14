@@ -27,7 +27,7 @@ TestCase {
   function fetchProcess() {
     for (var i = 0; i < QsIo.ProcessRegistry.processes.length; i++) {
       var process = QsIo.ProcessRegistry.processes[i]
-      if (process.command.indexOf("--automatic") !== -1) return process
+      if (process.command.indexOf("--repository-scope") !== -1) return process
     }
     return null
   }
@@ -70,6 +70,55 @@ TestCase {
     compare(command[command.indexOf("--include-forks") + 1], "true")
     compare(command[command.indexOf("--include-contributions") + 1], "false")
     compare(command[command.indexOf("--action-scan") + 1], "off")
+  }
+
+  function finishReady(process) {
+    verify(process !== null && process.running)
+    process.complete(0, '{"state":"ready","fetchedAt":"2026-01-01T00:00:00Z"}', "")
+  }
+
+  function test_reopening_panel_uses_configured_refresh_interval() {
+    panel = panelComponent.createObject(this)
+    verify(panel !== null)
+    injectHostSettings({refreshIntervalSec: 900})
+    var process = fetchProcess()
+    finishReady(process)
+
+    panel.open()
+    finishReady(process)
+    panel.close()
+    panel.open()
+
+    verify(process.running)
+    verify(process.command.indexOf("--automatic") !== -1, "Reopening forced a refresh")
+    var interval = process.command.indexOf("--refresh-interval")
+    verify(interval !== -1)
+    compare(process.command[interval + 1], "900")
+  }
+
+  function test_repository_filter_changes_refresh_open_panel() {
+    panel = panelComponent.createObject(this)
+    verify(panel !== null)
+    injectHostSettings({})
+    var process = fetchProcess()
+    finishReady(process)
+    panel.open()
+    finishReady(process)
+
+    panel.persistSettings({linkBehavior: "Browser tab"})
+    wait(0)
+    verify(!process.running, "Changing link behavior should not refresh GitHub data")
+
+    panel.persistSettings({repositoryScope: "Owned and organizations", includeArchived: true, includeForks: true})
+    tryCompare(process, "running", true)
+    var command = process.command
+    verify(command.indexOf("--automatic") !== -1)
+    compare(command[command.indexOf("--repository-scope") + 1], "organizations")
+    compare(command[command.indexOf("--include-archived") + 1], "true")
+    compare(command[command.indexOf("--include-forks") + 1], "true")
+    finishReady(process)
+    wait(0)
+    verify(!process.running, "One settings update should not queue a second refresh")
   }
 
   function test_notification_activation_obeys_url_policy_data() {

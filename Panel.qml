@@ -276,7 +276,7 @@ Panel {
       cursorActive = false
       cursorIndex = 0
       if (panelFlick) panelFlick.contentY = 0
-      github.refresh()
+      github.automaticRefresh()
       Qt.callLater(function() { keyCatcher.forceActiveFocus() })
     }
   }
