@@ -54,6 +54,18 @@ TestCase {
     compare(call[1], data.url)
   }
 
+  function test_enterprise_links_are_https_and_host_exact() {
+    launcher.githubUrl = "https://git.example.test"
+    verify(launcher.openUrl("https://git.example.test/octocat/hello"))
+    verify(!launcher.openUrl("http://git.example.test/octocat/hello"))
+    verify(!launcher.openUrl("https://github.com/octocat/hello"))
+    verify(!launcher.openUrl("https://git.example.test@elsewhere.test/octocat/hello"))
+    verify(!launcher.openUrl("https://git.example.test.evil.test/octocat/hello"))
+    launcher.githubUrl = "http://git.example.test"
+    verify(!launcher.openUrl("http://git.example.test/octocat/hello"))
+    compare(webAppCalls.length, 1)
+  }
+
   function test_non_github_origins_never_launch_data() {
     return [
       { tag: "empty", url: "" },

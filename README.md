@@ -157,6 +157,7 @@ Configure the widget through Omarchy's bar widget settings. Existing installatio
 
 | Setting | Default |
 | --- | --- |
+| GitHub URL | `https://github.com` |
 | Refresh interval | 900 seconds (15 minutes) |
 | Open links | **Web app window** |
 | Include archived repositories | Off |
@@ -173,6 +174,15 @@ Configure the widget through Omarchy's bar widget settings. Existing installatio
 | Failed Actions window | 7 days |
 | Maximum failed Actions | 20 |
 | Keep the bar icon unlit | Off |
+
+**GitHub Enterprise support is experimental.** The default GitHub.com setup has been tested live; Enterprise has not yet been verified on a real instance. To opt in, set **GitHub URL** to the instance's HTTPS hostname, without a port or path, and sign in to that exact host through `gh`:
+
+```bash
+gh auth login --hostname github.example.com
+omarchy bar set robzolkos.github githubUrl "https://github.example.com"
+```
+
+Non-default hosts use the login stored for that host rather than ambient token variables. Each host has separate dashboard cache and local dismissal state. If you try Enterprise, let us know your server type and version and whether sign-in, opening links, and switching back to GitHub.com work. Please don't share tokens or private logs.
 
 **Repository scope** controls both the repository dashboard and the candidate repositories for Actions scanning. **Owned and organizations** is opt-in. With the default **Recent repositories** scan, Actions requests remain capped to the 15 most recently updated repositories in that wider scope.
 

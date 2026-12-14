@@ -141,8 +141,10 @@ Panel {
     // GitHub-supplied data is not a URL template. Only append to a canonical
     // repository URL, then pass the result through the usual launcher policy.
     var base = String((repo && repo.url) || "")
-    var match = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/([A-Za-z0-9_.-]+)$/.exec(base)
-    if (!match || match[0] !== base || match[1] === "." || match[1] === "..") return ""
+    if (!urlLauncher.isAllowedUrl(base)) return ""
+    var path = base.slice(github.githubUrl.length)
+    var match = /^\/[A-Za-z0-9-]+\/([A-Za-z0-9_.-]+)$/.exec(path)
+    if (!match || match[0] !== path || match[1] === "." || match[1] === "..") return ""
     if (kind === "pulls") return base + "/pulls"
     var commit = String(repo.latestCommit || "")
     if (kind === "commit" && /^[0-9a-f]{40}$/.test(commit)) return base + "/commit/" + commit
@@ -328,6 +330,7 @@ Panel {
   UrlLauncher {
     id: urlLauncher
     linkBehavior: github.linkBehavior
+    githubUrl: github.githubUrl
     // Both launchers receive an argv array; no URL is interpreted by a shell.
     onBrowserLaunchRequested: function(argv) { Util.execArgv(argv) }
     onWebAppLaunchRequested: function(argv) { Quickshell.execDetached(argv) }
@@ -688,7 +691,7 @@ Panel {
             footerButtonsBordered: true
             page: root.notificationsPage
             pageCount: root.notificationPageCount()
-            openUrl: "https://github.com/notifications"
+            openUrl: github.githubUrl + "/notifications"
             onPreviousPage: root.notificationsPage = Math.max(0, root.notificationsPage - 1)
             onNextPage: root.notificationsPage = Math.min(root.notificationPageCount() - 1, root.notificationsPage + 1)
             delegateComponent: notificationDelegate
@@ -709,7 +712,7 @@ Panel {
             count: github.reviewRequests.length
             model: root.sectionRows(github.reviewRequests, root.reviewsExpanded)
             expanded: root.reviewsExpanded
-            openUrl: "https://github.com/pulls/review-requested"
+            openUrl: github.githubUrl + "/pulls/review-requested"
             onToggleExpanded: root.reviewsExpanded = !root.reviewsExpanded
             delegateComponent: reviewDelegate
           }
@@ -724,7 +727,7 @@ Panel {
             count: Math.max(github.myPullRequestsTotal, github.myPullRequests.length)
             model: root.sectionRows(github.myPullRequests, root.myPullsExpanded)
             expanded: root.myPullsExpanded
-            openUrl: "https://github.com/pulls"
+            openUrl: github.githubUrl + "/pulls"
             onToggleExpanded: root.myPullsExpanded = !root.myPullsExpanded
             delegateComponent: myPullRequestDelegate
           }
@@ -736,7 +739,7 @@ Panel {
             model: root.sectionRows(github.assignedIssues, root.issuesExpanded)
             expanded: root.issuesExpanded
             footerButtonsBordered: true
-            openUrl: "https://github.com/issues/assigned"
+            openUrl: github.githubUrl + "/issues/assigned"
             onToggleExpanded: root.issuesExpanded = !root.issuesExpanded
             delegateComponent: issueDelegate
           }
@@ -1741,7 +1744,7 @@ Panel {
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
                   onClicked: {
-                    if (block.login !== "") root.openUrl("https://github.com/" + block.login)
+                    if (block.login !== "") root.openUrl(github.githubUrl + "/" + block.login)
                   }
                   PanelToolTip {
                     visible: dayMouse.containsMouse && String(dayCell.modelData.date || "") !== ""

@@ -30,7 +30,7 @@ assert_contains $'        if (value === "middle (above repositories)") return "M
 assert_contains $'if (value === "all repositories")\n            return "all";' \
   "the full Actions scan does not require an exact setting match"
 
-assert_contains $'function startRefresh(automatic) {\n        if (!settingsReady)\n            return ;\n        if (fetchProcess.running || markProcess.running || markQueue.length > 0) {\n            if (!refreshQueued)\n                refreshQueuedAutomatic = automatic;\n            else if (!automatic)\n                refreshQueuedAutomatic = false;\n            refreshQueued = true;\n            return ;\n        }' \
+assert_contains $'if (fetchProcess.running || markProcess.running || markQueue.length > 0) {\n            if (!refreshQueued)\n                refreshQueuedAutomatic = automatic;\n            else if (!automatic)\n                refreshQueuedAutomatic = false;\n            refreshQueued = true;\n            return ;\n        }' \
   "refresh and notification marking are not serialized"
 assert_contains 'argv = argv.concat(["--automatic", "--refresh-interval", String(refreshIntervalSec)]);' \
   "automatic refreshes do not identify cache-aware helper invocations"
@@ -59,7 +59,7 @@ assert_contains $'function markAllNotificationsRead(prepared) {\n        var con
   "bulk marking can start during a dashboard refresh"
 assert_contains $'if (confirmed !== prepareMarkAllNotificationsRead()) {\n            notificationActionStatus = "Notifications changed. Confirm again.";' \
   "bulk marking does not verify the confirmed snapshot"
-assert_contains $'var commandLine = [helperPath(), "--mark-all-read-before", String(snapshot.boundary || "")];\n        for (var i = 0; i < snapshot.boundaryIds.length; i++)\n            commandLine.push("--mark-boundary-notification", String(snapshot.boundaryIds[i]));' \
+assert_contains $'var commandLine = helperCommand().concat(["--mark-all-read-before", String(snapshot.boundary || "")]);\n        for (var i = 0; i < snapshot.boundaryIds.length; i++)\n            commandLine.push("--mark-boundary-notification", String(snapshot.boundaryIds[i]));' \
   "bulk marking does not protect same-second arrivals"
 assert_contains $'function hideAllNotifications() {\n        var ids = [];\n        var hidden = copyMap(hiddenNotifications);\n        var remaining = [];\n        for (var i = 0; i < notifications.length; i++) {' \
   "bulk marking does not batch its optimistic removal"

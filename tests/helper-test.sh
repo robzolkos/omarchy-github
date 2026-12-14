@@ -10,6 +10,9 @@ bash -n "$HELPER"
 "$HELPER" --help >/dev/null
 if "$HELPER" --action-scan invalid >/dev/null 2>&1; then fail "invalid scan mode succeeded"; fi
 if "$HELPER" --repository-scope invalid >/dev/null 2>&1; then fail "invalid repository scope succeeded"; fi
+for url in github.example.com http://github.example.com https://user@github.example.com https://github.example.com:443 https://github.example.com/path; do
+  if "$HELPER" --github-url "$url" >/dev/null 2>&1; then fail "invalid GitHub origin accepted: $url"; fi
+done
 if "$HELPER" --failed-days 0 >/dev/null 2>&1; then fail "invalid failed window succeeded"; fi
 if "$HELPER" --mark-notification-read nope >/dev/null 2>&1; then fail "invalid notification id succeeded"; fi
 if "$HELPER" --mark-all-read-before nope >/dev/null 2>&1; then fail "invalid last-read timestamp succeeded"; fi
@@ -72,6 +75,16 @@ chmod +x "$sandbox/curl"
 
 cat >"$sandbox/gh" <<'GH'
 #!/usr/bin/env bash
+if [[ ${VERIFY_ENTERPRISE_AUTH:-} == true ]]; then
+  [[ $GH_HOST == git.example.test ]] || exit 9
+  if [[ $1 == auth ]]; then
+    [[ $* == 'auth token -h git.example.test' && -z ${GH_TOKEN:-}${GITHUB_TOKEN:-}${GH_ENTERPRISE_TOKEN:-}${GITHUB_ENTERPRISE_TOKEN:-} ]] || exit 9
+    printf '%s\n' "$*" >>"$GH_TEST_LOG"
+    printf '%s\n' 'fixture-credential-for-git.example.test'
+    exit 0
+  fi
+  [[ ${GH_ENTERPRISE_TOKEN:-} == fixture-credential-for-git.example.test && -z ${GH_TOKEN:-}${GITHUB_TOKEN:-}${GITHUB_ENTERPRISE_TOKEN:-} ]] || exit 9
+fi
 if [[ $1 == auth ]]; then printf '%s\n' 'ghp_test_token_for_cache_identity_1234567890'; exit 0; fi
 if [[ $1 == api && $2 == --include && $3 == /rate_limit ]]; then
   printf '%s\n\n%s\n' 'HTTP/2.0 200 OK' '{"resources":{"core":{"remaining":5000,"reset":1893456000}}}'
@@ -141,21 +154,23 @@ JSON
 fi
 endpoint=${*: -1}
 printf '%s\n' "$*" >>"$GH_TEST_LOG"
+web="https://$GH_HOST"
+if [[ $GH_HOST == github.com ]]; then api=https://api.github.com; else api="$web/api/v3"; fi
 if [[ $endpoint == /notifications* ]]; then
-  cat <<'JSON'
-[{"id":"123","unread":true,"reason":"mention","updated_at":"2026-01-03T00:00:00Z","repository":{"full_name":"octocat/hello","html_url":"https://github.com/octocat/hello"},"subject":{"title":"Review this","type":"PullRequest","url":"https://api.github.com/repos/octocat/hello/pulls/7","latest_comment_url":null}},{"id":"124","unread":true,"reason":"subscribed","updated_at":"2026-01-02T00:00:00Z","repository":{"full_name":"octocat/hello","html_url":"https://github.com/octocat/hello"},"subject":{"title":"Unknown subject","type":"RepositoryVulnerabilityAlert","url":"https://api.github.com/repos/octocat/hello/private-vulnerability-reporting/1","latest_comment_url":"https://api.github.com/repos/octocat/hello/comments/1"}}]
+  cat <<JSON
+[{"id":"123","unread":true,"reason":"mention","updated_at":"2026-01-03T00:00:00Z","repository":{"full_name":"octocat/hello","html_url":"$web/octocat/hello"},"subject":{"title":"Review this","type":"PullRequest","url":"$api/repos/octocat/hello/pulls/7","latest_comment_url":null}},{"id":"124","unread":true,"reason":"subscribed","updated_at":"2026-01-02T00:00:00Z","repository":{"full_name":"octocat/hello","html_url":"$web/octocat/hello"},"subject":{"title":"Unknown subject","type":"RepositoryVulnerabilityAlert","url":"$api/repos/octocat/hello/private-vulnerability-reporting/1","latest_comment_url":"$api/repos/octocat/hello/comments/1"}}]
 JSON
   exit 0
 fi
 if [[ $endpoint == /search/issues\?q=is%3Aopen+is%3Apr* ]]; then
-  cat <<'JSON'
-{"items":[{"id":71,"number":7,"title":"Please review","repository_url":"https://api.github.com/repos/octocat/hello","html_url":"https://github.com/octocat/hello/pull/7","updated_at":"2026-01-02T00:00:00Z","user":{"login":"friend"}}]}
+  cat <<JSON
+{"items":[{"id":71,"number":7,"title":"Please review","repository_url":"$api/repos/octocat/hello","html_url":"$web/octocat/hello/pull/7","updated_at":"2026-01-02T00:00:00Z","user":{"login":"friend"}}]}
 JSON
   exit 0
 fi
 if [[ $endpoint == /search/issues\?q=is%3Aopen+is%3Aissue* ]]; then
-  cat <<'JSON'
-{"items":[{"id":81,"number":8,"title":"Fix it","repository_url":"https://api.github.com/repos/octocat/hello","html_url":"https://github.com/octocat/hello/issues/8","updated_at":"2026-01-02T00:00:00Z","user":{"login":"friend"}}]}
+  cat <<JSON
+{"items":[{"id":81,"number":8,"title":"Fix it","repository_url":"$api/repos/octocat/hello","html_url":"$web/octocat/hello/issues/8","updated_at":"2026-01-02T00:00:00Z","user":{"login":"friend"}}]}
 JSON
   exit 0
 fi
@@ -274,6 +289,21 @@ uncapped=$(GH_COMPLETED_PAGES="$fixture" PATH="$sandbox:$PATH" "$HELPER" --actio
 assert_jq '[.failedActions[].id] | sort == [17,21,22,23,24,25,26]' "$uncapped" "retain incomparable and newer failures but not an older attempt of an already successful run"
 assert_jq '.hiddenFailedActionsCount == 0' "$out" "unknown workflow identity does not count as superseded"
 
+# The implicit and explicit defaults share the existing cache. An Enterprise
+# host gets a separate cache and its own stored login, not either ambient token.
+public=$(XDG_CACHE_HOME="$sandbox/host-check" PATH="$sandbox:$PATH" "$HELPER" --action-scan off)
+: >"$GH_TEST_LOG"
+enterprise=$(VERIFY_ENTERPRISE_AUTH=true GH_TOKEN=public-host-token GH_ENTERPRISE_TOKEN=other-host-token GH_INVALID_CONTRIBUTIONS=true \
+  XDG_CACHE_HOME="$sandbox/host-check" PATH="$sandbox:$PATH" "$HELPER" --github-url https://git.example.test/ --action-scan off)
+assert_jq '.state == "ready" and .notifications[0].url == "https://git.example.test/octocat/hello/pull/7" and .contributions.total == 15' "$enterprise" "Enterprise fixture routes notifications and contribution fallback"
+assert_jq '.reviewRequests[0].repository == "octocat/hello" and .assignedIssues[0].repository == "octocat/hello"' "$enterprise" "Enterprise fixture normalizes API repository URLs"
+grep -q 'auth token -h git.example.test' "$GH_TEST_LOG" || fail "Enterprise host did not look up its own credential"
+grep -q 'https://git.example.test/users/octocat/contributions' "$GH_TEST_LOG" || fail "Enterprise contribution fallback used the wrong origin"
+[[ -s "$sandbox/host-check/omarchy-github/hosts/git.example.test/dashboard.json" ]] || fail "Enterprise dashboard was not cached separately"
+: >"$GH_TEST_LOG"
+explicit=$(XDG_CACHE_HOME="$sandbox/host-check" PATH="$sandbox:$PATH" "$HELPER" --github-url https://github.com/ --action-scan off --automatic)
+[[ $explicit == "$public" && ! -s $GH_TEST_LOG ]] || fail "explicit GitHub.com should reuse the default host's cache"
+
 : >"$GH_TEST_LOG"
 out_archived_reviews=$(PATH="$sandbox:$PATH" "$HELPER" --action-scan off --include-archived-reviews true)
 assert_jq '(.reviewRequests|length == 1) and (.assignedIssues|length == 1)' "$out_archived_reviews" "searches still return with archived included"
@@ -342,6 +372,8 @@ PATH="$sandbox:$PATH" "$HELPER" --dismiss-failure 123 run:11:1
 store="$XDG_STATE_HOME/omarchy-github"
 assert_jq '.accountId == "123" and (.keys | sort) == ["pr:PR_7:0123456789abcdef0123456789abcdef01234567","run:11:1"]' "$(<"$store/dismissed-123.json")" "concurrent and repeated dismissals persist once per version"
 assert_jq '.accountId == "456" and .keys == ["run:11:2"]' "$(<"$store/dismissed-456.json")" "dismissals have separate account files"
+PATH="$sandbox:$PATH" "$HELPER" --github-url https://git.example.test --dismiss-failure 123 run:99:1
+assert_jq '.accountId == "123" and .keys == ["run:99:1"]' "$(<"$store/hosts/git.example.test/dismissed-123.json")" "equal numeric account IDs do not share Enterprise and GitHub.com dismissals"
 [[ $(stat -c %a "$store") == 700 && $(stat -c %a "$store/dismissed-123.json") == 600 ]] || fail "dismissals are not private"
 if PATH="$sandbox:$PATH" "$HELPER" --dismiss-failure ../123 run:11:1 2>/dev/null; then fail "invalid dismissal account accepted"; fi
 if PATH="$sandbox:$PATH" "$HELPER" --dismiss-failure 123 pr:PR_7:invalid 2>/dev/null; then fail "invalid dismissal key accepted"; fi
