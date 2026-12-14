@@ -28,6 +28,9 @@ jobs:
       - name: Run helper tests
         run: tests/helper-test.sh
 
+      - name: Run agent handoff tests
+        run: tests/ask-agent-test.sh
+
       - name: Run cache and refresh tests
         run: tests/cache-test.sh
 

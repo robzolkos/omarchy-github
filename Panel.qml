@@ -355,6 +355,16 @@ Panel {
     failedRuns: github.visibleFailedActions
   }
 
+  AgentHandoff {
+    id: agentHandoff
+    available: attentionPreview.available
+    stale: attentionPreview.stale
+    notifications: attentionPreview.notifications
+    failingPullRequests: attentionPreview.failingPullRequests
+    failedRuns: attentionPreview.failedRuns
+    textFor: attentionPreview.translate
+  }
+
   BarIconButton {
     id: button
     objectName: "githubBarButton"
@@ -572,6 +582,16 @@ Panel {
                 }
 
                 PanelActionButton {
+                  objectName: "githubAskAgent"
+                  iconText: "󰚩"
+                  tooltipText: agentHandoff.tooltipText
+                  enabled: agentHandoff.canPrepare
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  onClicked: agentHandoff.prepare()
+                }
+
+                PanelActionButton {
                   objectName: "githubSettingsGear"
                   iconText: "󰒓"
                   tooltipText: "GitHub settings"
@@ -591,6 +611,19 @@ Panel {
                 verticalAlignment: Text.AlignVCenter
               }
             }
+          }
+
+          Text {
+            objectName: "githubAgentStatus"
+            visible: text !== ""
+            width: parent.width
+            text: agentHandoff.status
+            textFormat: Text.PlainText
+            color: agentHandoff.failed ? root.urgent : root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
           }
 
           Text {

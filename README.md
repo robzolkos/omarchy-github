@@ -43,6 +43,7 @@ Repository search, metric filters, and sorting make even large GitHub accounts m
 - `flock` from util-linux; Omarchy includes it by default
 - `sha256sum` from GNU coreutils; Omarchy includes it by default
 - [`curl`](https://curl.se/); Omarchy includes it by default
+- `wl-copy` (from `wl-clipboard`) for **Ask agent**; Omarchy includes it by default
 - A Nerd Font; Omarchy includes one by default
 
 Authenticate GitHub CLI before installing:
@@ -107,6 +108,7 @@ omarchy plugin remove robzolkos.github
 | Right or middle click Octocat | Refresh |
 | Click a row | Open it on GitHub; notification rows are also marked read |
 | Gear button in the panel header | Open the settings page |
+| **Ask agent** next to the gear | Write a private attention report and copy a prompt for your agent |
 | Branch, pull request, and commit buttons on a repository | Open that view on GitHub |
 | Check button on a notification | Mark the thread read immediately, then confirm with GitHub |
 | **Mark all read** in the notifications footer | Arm the bulk mark-as-read |
@@ -128,6 +130,12 @@ Activity sections show five items initially and expand to a bounded list of 25. 
 Failure dismissals survive a restart and are private to the signed-in GitHub account on this machine. A new failed run attempt or a new PR head commit can alert again. Dismissing a PR's red check keeps the PR link visible and does not change anything on GitHub.
 
 The notifications footer also carries **Mark all read**. The first click captures the displayed notification snapshot and changes the label to **Confirm?**; only the second click sends the request. The confirmation lapses after a few seconds, when the panel closes, when a refresh changes the notification list, and whenever another mark is running. Notifications before the newest displayed second are handled in bulk, while displayed threads from that boundary second are marked by ID so same-second arrivals stay unread. The dashboard refreshes from GitHub after every attempt; large inboxes processed asynchronously may briefly retain threads that are already on their way out.
+
+### Ask agent
+
+Click the robot next to the gear to write a private report in your Wayland session’s runtime directory and copy a short prompt pointing to it. Paste that prompt into the coding agent of your choice. The widget doesn’t launch an agent, upload the report, or change anything on GitHub.
+
+The report includes up to 20 items per group from the current dashboard: unread notifications, your PRs with failing checks, and unresolved workflow failures. GitHub text is bounded, stripped of control and bidirectional formatting characters, and labeled as untrusted data in a fenced JSON block. The prompt asks the agent to summarize and suggest next steps without following links or taking action. Comments and logs are not fetched, and no extra GitHub requests are made.
 
 ## Repository dashboard
 
