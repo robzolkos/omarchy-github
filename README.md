@@ -16,7 +16,7 @@ The dashboard is ordered by urgency so the most actionable work appears first:
 - **My pull requests** — track the pull requests you opened and the state of their checks
 - **Assigned issues** — keep track of open issues assigned to you
 - **Active GitHub Actions** — monitor queued, pending, requested, waiting, and running workflows
-- **Recent workflow failures** — jump directly to failed, timed-out, or action-required runs
+- **Recent workflow failures** — jump directly to failed, timed-out, or action-required runs. A later success in the same workflow, source branch (including forks), and trigger hides older failures without extra API requests.
 - **Repositories** — browse the repositories you own, and optionally those you reach through an organization, with open issue, open PR, star, and active workflow counts
 
 Repository search, metric filters, and sorting make even large GitHub accounts manageable. Filter to repositories with issues, PRs, stars, or active Actions, then sort by the metric that matters.

@@ -88,10 +88,10 @@ if ! integer "$refresh_interval" || ((refresh_interval < 60 || refresh_interval 
 if [[ $repository_scope == organizations ]]; then repository_affiliations="[OWNER,ORGANIZATION_MEMBER]"; else repository_affiliations="OWNER"; fi
 
 emit_state() {
-  jq -n --arg state "$1" --arg message "$2" --arg scope "$repository_scope" '{schemaVersion:1,state:$state,message:$message,login:"",repositoryScope:$scope,fetchedAt:(now|todateiso8601),notifications:[],reviewRequests:[],assignedIssues:[],myPullRequests:[],myPullRequestsTotal:0,actions:[],failedActions:[],repositories:[],warnings:[],contributions:{total:0,days:[]},rateLimit:null}'
+  jq -n --arg state "$1" --arg message "$2" --arg scope "$repository_scope" '{schemaVersion:1,state:$state,message:$message,login:"",repositoryScope:$scope,fetchedAt:(now|todateiso8601),notifications:[],reviewRequests:[],assignedIssues:[],myPullRequests:[],myPullRequestsTotal:0,actions:[],failedActions:[],hiddenFailedActionsCount:0,repositories:[],warnings:[],contributions:{total:0,days:[]},rateLimit:null}'
 }
 
-command -v jq >/dev/null 2>&1 || { printf '%s\n' '{"schemaVersion":1,"state":"error","message":"jq is required.","notifications":[],"reviewRequests":[],"assignedIssues":[],"myPullRequests":[],"myPullRequestsTotal":0,"actions":[],"failedActions":[],"repositories":[],"warnings":[],"contributions":{"total":0,"days":[]}}' ; exit 0; }
+command -v jq >/dev/null 2>&1 || { printf '%s\n' '{"schemaVersion":1,"state":"error","message":"jq is required.","notifications":[],"reviewRequests":[],"assignedIssues":[],"myPullRequests":[],"myPullRequestsTotal":0,"actions":[],"failedActions":[],"hiddenFailedActionsCount":0,"repositories":[],"warnings":[],"contributions":{"total":0,"days":[]}}' ; exit 0; }
 if [[ -n $mark_notification && ! $mark_notification =~ ^[0-9]+$ ]]; then
   jq -n --arg id "$mark_notification" '{state:"error",message:"Invalid notification thread id.",notificationId:$id}'
   exit 2
@@ -529,7 +529,7 @@ jq --argjson archived "$archived_filter" --argjson forks "$fork_filter" '[.[]|se
 # cannot hide a queued run behind 100 completed runs. Completed runs are
 # server-bounded by the configured date window and paginated, which keeps the
 # request count proportional to relevant history rather than all-time history.
-printf '[]\n' >"$tmp/actions.json"; printf '[]\n' >"$tmp/failed.json"
+printf '[]\n' >"$tmp/actions.json"; printf '{"runs":[],"hidden":0}\n' >"$tmp/failed.json"
 if [[ $action_scan != off && $(jq 'length' "$tmp/repos.json") -gt 0 ]]; then
   if [[ $action_scan == recent ]]; then jq -r --argjson limit "$action_limit" 'sort_by(.updatedAt)|reverse|.[:$limit]|.[].nameWithOwner' "$tmp/repos.json" >"$tmp/scan-repos"; else jq -r '.[].nameWithOwner' "$tmp/repos.json" >"$tmp/scan-repos"; fi
   cutoff_epoch=$(date -u -d "-$failed_days days" +%s)
@@ -543,7 +543,19 @@ if [[ $action_scan != off && $(jq 'length' "$tmp/repos.json") -gt 0 ]]; then
     done
     if ! gh api --paginate -H 'Accept: application/vnd.github+json' "/repos/$repo/actions/runs?status=completed&created=%3E%3D$cutoff_date&per_page=100" >"$prefix.completed.pages" 2>>"$prefix.err"; then failed=true; fi
     jq -s --arg repo "$repo" '[.[]|.workflow_runs[]?|select(.status=="in_progress" or .status=="queued" or .status=="waiting" or .status=="requested" or .status=="pending")|{id,repository:$repo,name:(.name // .display_title // "Workflow"),title:(.display_title // ""),status:(.status // ""),conclusion:(.conclusion // ""),event:(.event // ""),branch:(.head_branch // ""),url:(.html_url // ""),createdAt:(.created_at // ""),updatedAt:(.updated_at // "")}]|unique_by(.id)' "$prefix.active.pages" >"$prefix.active.json" 2>/dev/null || printf '[]\n' >"$prefix.active.json"
-    jq -s --arg repo "$repo" '[.[]|.workflow_runs[]?|select(.status=="completed")|{id,repository:$repo,name:(.name // .display_title // "Workflow"),title:(.display_title // ""),status:(.status // ""),conclusion:(.conclusion // ""),event:(.event // ""),branch:(.head_branch // ""),url:(.html_url // ""),createdAt:(.created_at // ""),updatedAt:(.updated_at // "")}]|unique_by(.id)' "$prefix.completed.pages" >"$prefix.completed.json" 2>/dev/null || printf '[]\n' >"$prefix.completed.json"
+    jq -s --arg repo "$repo" '
+      def comparison_key:
+        if ([.workflow_id, .head_repository.id, .run_number] | all(type == "number" and . > 0 and . == floor)) and
+           ([.head_branch, .event] | all(type == "string" and length > 0))
+        then [$repo, .workflow_id, .head_repository.id, .head_branch, .event] | @json
+        else null end;
+      [.[] | .workflow_runs[]? | select(.status == "completed") |
+        {id,repository:$repo,name:(.name // .display_title // "Workflow"),title:(.display_title // ""),
+         status:.status,conclusion:(.conclusion // ""),event:(.event // ""),branch:(.head_branch // ""),
+         url:(.html_url // ""),createdAt:(.created_at // ""),updatedAt:(.updated_at // ""),
+         comparisonKey:comparison_key,runNumber:.run_number,runAttempt:(.run_attempt // 0)}]
+      | group_by(.id) | map(max_by([.runAttempt, .updatedAt]))
+    ' "$prefix.completed.pages" >"$prefix.completed.json" 2>/dev/null || printf '[]\n' >"$prefix.completed.json"
     if [[ $failed == true ]]; then api_error "actions $repo" "$prefix.err"; fi
   }
   export tmp warnings cutoff_date; export -f scan_one api_error error_detail
@@ -551,7 +563,20 @@ if [[ $action_scan != off && $(jq 'length' "$tmp/repos.json") -gt 0 ]]; then
   # shellcheck disable=SC2016
   xargs -r -P "$concurrency" -I{} bash -c 'scan_one "$1"' _ {} <"$tmp/scan-repos"
   jq -s 'add // []|unique_by(.id)|sort_by(.createdAt)|reverse' "$tmp"/action-*.active.json >"$tmp/actions.json" 2>/dev/null || printf '[]\n' >"$tmp/actions.json"
-  jq -s --argjson cutoff "$cutoff_epoch" --argjson limit "$failed_limit" 'add // []|[.[]|select((.conclusion=="failure" or .conclusion=="timed_out" or .conclusion=="action_required" or .conclusion=="startup_failure") and ((.createdAt|fromdateiso8601) >= $cutoff))]|unique_by(.id)|sort_by(.updatedAt)|reverse|.[:$limit]' "$tmp"/action-*.completed.json >"$tmp/failed.json" 2>/dev/null || printf '[]\n' >"$tmp/failed.json"
+  # Completed pages already include successes. Compare run numbers, not update
+  # times: retrying an older run does not put it after a newer failed run.
+  jq -s --argjson cutoff "$cutoff_epoch" --argjson limit "$failed_limit" '
+    (add // []) as $runs |
+    (reduce ($runs[] | select(.conclusion == "success" and .comparisonKey != null)) as $run
+      ({}; .[$run.comparisonKey] |= ([. // 0, $run.runNumber] | max))) as $successes |
+    [$runs[] | select((.conclusion == "failure" or .conclusion == "timed_out" or
+                     .conclusion == "action_required" or .conclusion == "startup_failure") and
+                     ((.createdAt | fromdateiso8601) >= $cutoff))] as $failures |
+    [$failures[] | select(.comparisonKey == null or ($successes[.comparisonKey] // 0) <= .runNumber) |
+      del(.comparisonKey, .runNumber, .runAttempt)] as $unresolved |
+    {runs:($unresolved | sort_by(.updatedAt) | reverse | .[:$limit]),
+     hidden:(($failures | length) - ($unresolved | length))}
+  ' "$tmp"/action-*.completed.json >"$tmp/failed.json" 2>/dev/null || printf '{"runs":[],"hidden":0}\n' >"$tmp/failed.json"
   jq --slurpfile actions "$tmp/actions.json" 'map(. as $repo|.activeActions=([$actions[0][]|select(.repository==$repo.nameWithOwner)]|length))' "$tmp/repos.json" >"$tmp/repos.next" && mv "$tmp/repos.next" "$tmp/repos.json"
 fi
 
@@ -649,7 +674,7 @@ elif [[ $graphql_rate_exhausted == true ]] ||
 fi
 
 payload="$tmp/payload.json"
-jq -n --arg state "$state" --arg message "$message" --arg login "${login:-}" --arg scope "$repository_scope" --slurpfile notifications "$tmp/notifications.json" --slurpfile reviews "$tmp/reviews.json" --slurpfile issues "$tmp/issues.json" --slurpfile mypulls "$tmp/mypulls.json" --slurpfile mypullstotal "$tmp/mypulls-total.json" --slurpfile actions "$tmp/actions.json" --slurpfile failed "$tmp/failed.json" --slurpfile repositories "$tmp/repos.json" --slurpfile contributions "$tmp/contributions.json" --argjson warnings "$warnings_json" --slurpfile rate "$tmp/rate.json" '{schemaVersion:1,state:$state,message:$message,login:$login,repositoryScope:$scope,fetchedAt:(now|todateiso8601),notifications:$notifications[0],reviewRequests:$reviews[0],assignedIssues:$issues[0],myPullRequests:$mypulls[0],myPullRequestsTotal:$mypullstotal[0],actions:$actions[0],failedActions:$failed[0],repositories:$repositories[0],contributions:$contributions[0],warnings:$warnings,rateLimit:$rate[0]}' >"$payload"
+jq -n --arg state "$state" --arg message "$message" --arg login "${login:-}" --arg scope "$repository_scope" --slurpfile notifications "$tmp/notifications.json" --slurpfile reviews "$tmp/reviews.json" --slurpfile issues "$tmp/issues.json" --slurpfile mypulls "$tmp/mypulls.json" --slurpfile mypullstotal "$tmp/mypulls-total.json" --slurpfile actions "$tmp/actions.json" --slurpfile failed "$tmp/failed.json" --slurpfile repositories "$tmp/repos.json" --slurpfile contributions "$tmp/contributions.json" --argjson warnings "$warnings_json" --slurpfile rate "$tmp/rate.json" '{schemaVersion:1,state:$state,message:$message,login:$login,repositoryScope:$scope,fetchedAt:(now|todateiso8601),notifications:$notifications[0],reviewRequests:$reviews[0],assignedIssues:$issues[0],myPullRequests:$mypulls[0],myPullRequestsTotal:$mypullstotal[0],actions:$actions[0],failedActions:$failed[0].runs,hiddenFailedActionsCount:$failed[0].hidden,repositories:$repositories[0],contributions:$contributions[0],warnings:$warnings,rateLimit:$rate[0]}' >"$payload"
 
 if [[ $state == invalid-credentials ]]; then
   rm -f "$cache_file"

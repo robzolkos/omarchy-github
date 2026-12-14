@@ -668,9 +668,11 @@ Panel {
           }
 
           DashboardSection {
-            visible: count > 0
+            objectName: "recentFailedActions"
+            visible: count > 0 || note !== ""
             title: "RECENT FAILED ACTIONS"
             count: github.failedActions.length
+            note: github.hiddenFailedActionsCount > 0 ? github.hiddenFailedActionsCount + " hidden · a later run passed" : ""
             model: root.sectionRows(github.failedActions, root.failuresExpanded)
             expanded: root.failuresExpanded
             onToggleExpanded: root.failuresExpanded = !root.failuresExpanded
@@ -1171,6 +1173,7 @@ Panel {
     property string title: ""
     property int count: 0
     property string emptyText: ""
+    property string note: ""
     property var model: []
     property Component delegateComponent: null
     property bool expanded: false
@@ -1218,13 +1221,15 @@ Panel {
       fontFamily: root.fontFamily
     }
     Text {
-      visible: section.count === 0
+      objectName: "dashboardSectionNote"
+      visible: text !== ""
       width: parent.width
-      text: section.emptyText
+      text: section.note || (section.count === 0 ? section.emptyText : "")
       color: root.dim
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
       horizontalAlignment: Text.AlignHCenter
+      wrapMode: Text.WordWrap
     }
     Column {
       width: parent.width
