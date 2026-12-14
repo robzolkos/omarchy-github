@@ -1,9 +1,11 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Panel {
@@ -12,8 +14,8 @@ Panel {
   ipcTarget: "robzolkos.github"
   manageIpc: false
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   property string query: ""
@@ -97,7 +99,7 @@ Panel {
     add("mypull", sectionRows(github.myPullRequests, myPullsExpanded))
     add("issue", sectionRows(github.assignedIssues, issuesExpanded))
     add("action", sectionRows(github.actions, actionsExpanded))
-    add("failure", sectionRows(github.failedActions, failuresExpanded))
+    add("failure", sectionRows(github.visibleFailedActions, failuresExpanded))
     add("repository", displayedRepositories)
     return targets
   }
@@ -130,16 +132,28 @@ Panel {
   function markSelectedRead() {
     if (selectedTarget && selectedTarget.kind === "notification") github.markNotificationRead(String(selectedTarget.row.id || ""))
   }
-  // Links into a repository's default branch. Empty repositories have no
-  // branch or commit, so those links come back empty and their buttons hide.
+  function dismissSelectedFailure() {
+    if (!selectedTarget) return
+    if (selectedTarget.kind === "failure" || (selectedTarget.kind === "mypull" && github.isBrokenCheck(selectedTarget.row.checks)))
+      github.dismissFailure(selectedTarget.row.dismissalKey)
+  }
   function repoLink(repo, kind) {
+    // GitHub-supplied data is not a URL template. Only append to a canonical
+    // repository URL, then pass the result through the usual launcher policy.
     var base = String((repo && repo.url) || "")
-    if (base === "") return ""
-    var branch = String(repo.defaultBranch || "")
-    var commit = String(repo.latestCommit || "")
+    var match = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/([A-Za-z0-9_.-]+)$/.exec(base)
+    if (!match || match[0] !== base || match[1] === "." || match[1] === "..") return ""
     if (kind === "pulls") return base + "/pulls"
-    if (kind === "branch" && branch !== "") return base + "/tree/" + branch.split("/").map(encodeURIComponent).join("/")
+    var commit = String(repo.latestCommit || "")
     if (kind === "commit" && /^[0-9a-f]{40}$/.test(commit)) return base + "/commit/" + commit
+    if (kind === "branch") {
+      var segments = String(repo.defaultBranch || "").split("/")
+      if (segments.some(function(segment) {
+        return segment === "" || segment === "." || segment === ".." || /[\\\u0000-\u001f\u007f]/.test(segment)
+      })) return ""
+      try { return base + "/tree/" + segments.map(encodeURIComponent).join("/") }
+      catch (error) { return "" }
+    }
     return ""
   }
   function openSelectedRepoLink(kind) {
@@ -291,7 +305,7 @@ Panel {
       cursorActive = false
       cursorIndex = 0
       if (panelFlick) panelFlick.contentY = 0
-      github.refresh()
+      github.automaticRefresh()
       Qt.callLater(function() { keyCatcher.forceActiveFocus() })
     }
   }
@@ -356,6 +370,7 @@ Panel {
 
     PanelKeyCatcher {
       id: keyCatcher
+      objectName: "dashboardKeys"
       anchors.fill: parent
       // Settings controls own their native focus chain and keys. The settings
       // page carries its own Escape handler to return to the dashboard.
@@ -371,10 +386,11 @@ Panel {
         else search.forceActiveFocus()
       }
       onTextKey: function(text) {
-        if (root.settingsOpen) return
+        if (keyCatcher.blocked) return
         if (text === "r" || text === "R") github.refresh()
         else if (text === "/") Qt.callLater(function() { search.forceActiveFocus() })
         else if (text === "m" || text === "M") root.markSelectedRead()
+        else if (text === "d" || text === "D") root.dismissSelectedFailure()
         else if (text === "b" || text === "B") root.openSelectedRepoLink("branch")
         else if (text === "p" || text === "P") root.openSelectedRepoLink("pulls")
         else if (text === "c" || text === "C") root.openSelectedRepoLink("commit")
@@ -463,13 +479,23 @@ Panel {
                   height: Style.space(22)
                   opacity: github.loading ? 1 : 0
 
-                  Text {
+                  // Drawn so it turns around the circle's center. A font glyph's box is
+                  // not centered on its circle, so rotating it wobbles.
+                  Shape {
+                    id: spinner
                     anchors.centerIn: parent
-                    text: "󰑐"
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.icon
-                    transformOrigin: Item.Center
+                    objectName: "githubRefreshSpinner"
+                    width: Math.round(Style.font.icon * 0.85)
+                    height: width
+                    preferredRendererType: Shape.CurveRenderer
+
+                    readonly property real stroke: Math.max(1.5, Style.font.icon / 9)
+                    readonly property real head: stroke * 1.6
+                    readonly property real radius: width / 2 - head
+                    readonly property real sweep: 270
+                    readonly property real endRad: sweep * Math.PI / 180
+                    readonly property real endX: width / 2 + radius * Math.cos(endRad)
+                    readonly property real endY: height / 2 + radius * Math.sin(endRad)
 
                     RotationAnimation on rotation {
                       from: 0
@@ -477,6 +503,39 @@ Panel {
                       duration: 900
                       loops: Animation.Infinite
                       running: github.loading
+                    }
+
+                    ShapePath {
+                      strokeColor: root.dim
+                      strokeWidth: spinner.stroke
+                      fillColor: "transparent"
+                      capStyle: ShapePath.FlatCap
+
+                      PathAngleArc {
+                        centerX: spinner.width / 2
+                        centerY: spinner.height / 2
+                        radiusX: spinner.radius
+                        radiusY: spinner.radius
+                        startAngle: 0
+                        sweepAngle: spinner.sweep
+                      }
+                    }
+
+                    // Arrowhead at the end of the arc, pointing along it.
+                    ShapePath {
+                      strokeColor: "transparent"
+                      fillColor: root.dim
+                      startX: spinner.endX + spinner.head * Math.cos(spinner.endRad)
+                      startY: spinner.endY + spinner.head * Math.sin(spinner.endRad)
+
+                      PathLine {
+                        x: spinner.endX - spinner.head * Math.sin(spinner.endRad) * 1.2
+                        y: spinner.endY + spinner.head * Math.cos(spinner.endRad) * 1.2
+                      }
+                      PathLine {
+                        x: spinner.endX - spinner.head * Math.cos(spinner.endRad)
+                        y: spinner.endY - spinner.head * Math.sin(spinner.endRad)
+                      }
                     }
                   }
 
@@ -495,6 +554,7 @@ Panel {
                 }
 
                 PanelActionButton {
+                  objectName: "githubSettingsGear"
                   iconText: "󰒓"
                   tooltipText: "GitHub settings"
                   foreground: root.foreground
@@ -516,11 +576,11 @@ Panel {
           }
 
           Text {
-            visible: github.notificationActionStatus !== ""
+            visible: text !== ""
             width: parent.width
-            text: github.notificationActionStatus
+            text: github.dismissalStatus || github.notificationActionStatus
             textFormat: Text.PlainText
-            color: root.dim
+            color: github.dismissalStatus !== "" ? root.urgent : root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             horizontalAlignment: Text.AlignHCenter
@@ -605,6 +665,7 @@ Panel {
 
           DashboardSection {
             visible: count > 0
+            objectName: "myPullRequestsSection"
             title: "MY PULL REQUESTS"
             // The search is capped at one page, so the fetched list can be
             // shorter than the real total. Show the total rather than implying
@@ -640,10 +701,13 @@ Panel {
           }
 
           DashboardSection {
-            visible: count > 0
+            objectName: "recentFailedActions"
+            visible: count > 0 || note !== ""
             title: "RECENT FAILED ACTIONS"
-            count: github.failedActions.length
-            model: root.sectionRows(github.failedActions, root.failuresExpanded)
+            count: github.visibleFailedActions.length
+            note: [github.hiddenFailedActionsCount > 0 ? github.hiddenFailedActionsCount + " hidden · a later run passed" : "",
+                   github.manuallyDismissedRunCount > 0 ? github.manuallyDismissedRunCount + " dismissed" : ""].filter(Boolean).join(" · ")
+            model: root.sectionRows(github.visibleFailedActions, root.failuresExpanded)
             expanded: root.failuresExpanded
             onToggleExpanded: root.failuresExpanded = !root.failuresExpanded
             delegateComponent: failedActionDelegate
@@ -671,6 +735,7 @@ Panel {
 
           TextField {
             id: search
+            objectName: "repositorySearch"
             width: parent.width
             foreground: root.foreground
             placeholderText: "Filter repositories  /"
@@ -863,7 +928,7 @@ Panel {
                 description: "Render the year-long contribution heatmap in the dashboard."
                 checked: github.includeContributions
                 foreground: root.foreground
-                accent: Color.accent
+                accent: Commons.Color.accent
                 fontFamily: root.fontFamily
                 onClicked: root.persistSettings({ includeContributions: !github.includeContributions })
               }
@@ -882,8 +947,8 @@ Panel {
                 showLabel: false
                 options: root.contributionsPositionOptions
                 foreground: root.foreground
-                background: Color.popups.background
-                accent: Color.accent
+                background: Commons.Color.popups.background
+                accent: Commons.Color.accent
                 fontFamily: root.fontFamily
                 onChanged: function(value) { root.persistSettings({ contributionsPosition: value }) }
 
@@ -909,8 +974,8 @@ Panel {
                 showLabel: false
                 options: root.linkBehaviorOptions
                 foreground: root.foreground
-                background: Color.popups.background
-                accent: Color.accent
+                background: Commons.Color.popups.background
+                accent: Commons.Color.accent
                 fontFamily: root.fontFamily
                 onChanged: function(value) { root.persistSettings({ linkBehavior: value }) }
 
@@ -938,8 +1003,8 @@ Panel {
                 showLabel: false
                 options: root.repositoryScopeOptions
                 foreground: root.foreground
-                background: Color.popups.background
-                accent: Color.accent
+                background: Commons.Color.popups.background
+                accent: Commons.Color.accent
                 fontFamily: root.fontFamily
                 onChanged: function(value) { root.persistSettings({ repositoryScope: value }) }
 
@@ -965,8 +1030,8 @@ Panel {
                 showLabel: false
                 options: root.refreshIntervalOptions
                 foreground: root.foreground
-                background: Color.popups.background
-                accent: Color.accent
+                background: Commons.Color.popups.background
+                accent: Commons.Color.accent
                 fontFamily: root.fontFamily
                 onChanged: function(value) { root.persistSettings({ refreshIntervalSec: parseInt(value, 10) }) }
 
@@ -986,7 +1051,7 @@ Panel {
               description: "Leave the Octocat dim even when notifications, reviews, or failing actions are waiting."
               checked: github.iconAlwaysUnlit
               foreground: root.foreground
-              accent: Color.accent
+              accent: Commons.Color.accent
               fontFamily: root.fontFamily
               onClicked: root.persistSettings({ iconAlwaysUnlit: !github.iconAlwaysUnlit })
             }
@@ -997,7 +1062,7 @@ Panel {
               description: "Show repositories that have been archived on GitHub."
               checked: root.setting("includeArchived", false) === true
               foreground: root.foreground
-              accent: Color.accent
+              accent: Commons.Color.accent
               fontFamily: root.fontFamily
               onClicked: root.persistSettings({ includeArchived: !(root.setting("includeArchived", false) === true) })
             }
@@ -1008,7 +1073,7 @@ Panel {
               description: "Show repositories you forked from someone else."
               checked: root.setting("includeForks", false) === true
               foreground: root.foreground
-              accent: Color.accent
+              accent: Commons.Color.accent
               fontFamily: root.fontFamily
               onClicked: root.persistSettings({ includeForks: !(root.setting("includeForks", false) === true) })
             }
@@ -1072,6 +1137,7 @@ Panel {
       required property int index
       readonly property string checks: String(modelData.checks || "NONE")
       readonly property bool broken: github.isBrokenCheck(checks)
+      readonly property bool dismissed: broken && github.isFailureDismissed(dismissalKey)
       readonly property bool running: github.isRunningCheck(checks)
       width: parent ? parent.width : 0
       rowKind: "mypull"
@@ -1079,11 +1145,12 @@ Panel {
       rowId: String(modelData.id || modelData.url || index)
       // A repository with no workflows reports no rollup at all, which the
       // plain pull request glyph conveys without implying a pending run.
-      glyph: broken ? "󰅖" : (running ? "󰑮" : (checks === "SUCCESS" ? "󰄬" : ""))
+      glyph: broken && !dismissed ? "󰅖" : (running ? "󰑮" : (checks === "SUCCESS" ? "󰄬" : ""))
       title: modelData.title
-      detail: modelData.repository + " #" + modelData.number + (modelData.draft ? " · draft" : "") + " · " + root.checkLabel(checks) + " · " + root.relativeTime(modelData.updatedAt)
+      detail: modelData.repository + " #" + modelData.number + (modelData.draft ? " · draft" : "") + " · " + (dismissed ? "checks dismissed" : root.checkLabel(checks)) + " · " + root.relativeTime(modelData.updatedAt)
       url: modelData.url
-      danger: broken
+      dismissalKey: broken ? String(modelData.dismissalKey || "") : ""
+      danger: broken && !dismissed
       pulse: running
     }
   }
@@ -1134,6 +1201,7 @@ Panel {
       title: modelData.name
       detail: modelData.repository + " · " + modelData.conclusion + " · " + root.relativeTime(modelData.updatedAt)
       url: modelData.url
+      dismissalKey: String(modelData.dismissalKey || "")
       danger: true
     }
   }
@@ -1143,6 +1211,7 @@ Panel {
     property string title: ""
     property int count: 0
     property string emptyText: ""
+    property string note: ""
     property var model: []
     property Component delegateComponent: null
     property bool expanded: false
@@ -1190,13 +1259,15 @@ Panel {
       fontFamily: root.fontFamily
     }
     Text {
-      visible: section.count === 0
+      objectName: "dashboardSectionNote"
+      visible: text !== ""
       width: parent.width
-      text: section.emptyText
+      text: section.note || (section.count === 0 ? section.emptyText : "")
       color: root.dim
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
       horizontalAlignment: Text.AlignHCenter
+      wrapMode: Text.WordWrap
     }
     Column {
       width: parent.width
@@ -1317,6 +1388,8 @@ Panel {
     property bool pulse: false
     property bool danger: false
     property bool showReadAction: false
+    property string dismissalKey: ""
+    readonly property bool showDismissAction: github.canDismissFailure(dismissalKey)
     property bool showTrailingIndicator: true
     property string notificationId: ""
     property string rowKind: ""
@@ -1379,7 +1452,7 @@ Panel {
         }
       }
       Text {
-        visible: linkRow.showTrailingIndicator
+        visible: linkRow.showTrailingIndicator && !linkRow.showDismissAction
         text: "󰅂"
         color: root.dim
         font.family: root.fontFamily
@@ -1388,7 +1461,7 @@ Panel {
     }
     BorderSurface {
       id: readActionStrip
-      visible: linkRow.showReadAction
+      visible: linkRow.showReadAction || linkRow.showDismissAction
       anchors.right: parent.right
       anchors.top: parent.top
       anchors.bottom: parent.bottom
@@ -1412,20 +1485,24 @@ Panel {
       PanelActionButton {
         id: readAction
         anchors.fill: parent
-        enabled: github.markingNotificationId !== linkRow.notificationId
-        iconText: github.markingNotificationId === linkRow.notificationId ? "󰑐" : "󰄬"
-        tooltipText: "Mark this notification read (M)"
+        enabled: linkRow.showReadAction ? github.markingNotificationId !== linkRow.notificationId : !github.dismissalBusy
+        iconText: linkRow.showReadAction && github.markingNotificationId === linkRow.notificationId ? "󰑐" : "󰄬"
+        tooltipText: linkRow.showReadAction ? "Mark this notification read (M)" : "Dismiss this failure (D)"
         foreground: root.foreground
-        hoverColor: Color.accent
+        hoverColor: Commons.Color.accent
         fontFamily: root.fontFamily
         bordered: false
-        onClicked: github.markNotificationRead(linkRow.notificationId)
+        onClicked: {
+          if (linkRow.showReadAction) github.markNotificationRead(linkRow.notificationId)
+          else github.dismissFailure(linkRow.dismissalKey)
+        }
       }
     }
   }
 
   component RepoRow: CursorSurface {
     id: repoRow
+    objectName: "repositoryRow"
     property var repo: null
     property int rowIndex: 0
     readonly property string cursorKey: root.targetKey("repository", repo, rowIndex)
@@ -1451,10 +1528,12 @@ Panel {
       spacing: Style.space(8)
       ColumnLayout {
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         spacing: Style.space(2)
         Text {
           Layout.fillWidth: true
           text: repoRow.repo ? repoRow.repo.nameWithOwner : ""
+          textFormat: Text.PlainText
           color: root.foreground
           font.family: root.fontFamily
           font.pixelSize: Style.font.body
@@ -1472,6 +1551,7 @@ Panel {
             parts.push("updated " + root.relativeTime(repoRow.repo.updatedAt))
             return parts.join("  ·  ")
           }
+          textFormat: Text.PlainText
           color: root.dim
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
@@ -1487,11 +1567,12 @@ Panel {
         PanelActionButton {
           required property var modelData
           readonly property string link: root.repoLink(repoRow.repo, modelData.kind)
+          objectName: "repositoryLink-" + modelData.kind
           visible: link !== ""
           iconText: modelData.icon
           tooltipText: modelData.tip
           foreground: root.dim
-          hoverColor: Color.accent
+          hoverColor: Commons.Color.accent
           fontFamily: root.fontFamily
           bordered: false
           onClicked: root.openUrl(link)

@@ -20,13 +20,13 @@ assert_occurrences() {
   [[ $count -eq $expected ]] || fail "$message (expected $expected, found $count)"
 }
 
-assert_contains 'glyph: broken ? "󰅖" : (running ? "󰑮" : (checks === "SUCCESS" ? "󰄬" : ""))' \
+assert_contains 'glyph: broken && !dismissed ? "󰅖" : (running ? "󰑮" : (checks === "SUCCESS" ? "󰄬" : ""))' \
   "authored pull requests without checks do not use the pull request glyph"
 assert_contains $'text: linkRow.title\n          textFormat: Text.PlainText' \
   "row titles are not forced to plain text"
 assert_contains $'text: linkRow.detail\n          textFormat: Text.PlainText' \
   "row details are not forced to plain text"
-assert_contains $'text: github.notificationActionStatus\n            textFormat: Text.PlainText' \
+assert_contains $'text: github.dismissalStatus || github.notificationActionStatus\n            textFormat: Text.PlainText' \
   "notification action status is not forced to plain text"
 assert_contains $'return summary\n              }\n              textFormat: Text.PlainText' \
   "dashboard warning text is not forced to plain text"
@@ -40,7 +40,9 @@ assert_contains $'width: Style.space(22)\n                  height: Style.space(
   "the refresh spinner still collapses and shifts the gear"
 assert_not_contains 'width: visible ? Style.space(22) : 0' \
   "the refresh spinner still collapses and shifts the gear"
-assert_contains $'text: "󰑐"\n                    color: root.dim\n                    font.family: root.fontFamily\n                    font.pixelSize: Style.font.icon\n                    transformOrigin: Item.Center\n\n                    RotationAnimation on rotation {\n                      from: 0\n                      to: 360\n                      duration: 900\n                      loops: Animation.Infinite\n                      running: github.loading' \
+assert_contains $'Shape {\n                    id: spinner\n                    anchors.centerIn: parent' \
+  "the refresh spinner does not rotate around the circle's center"
+assert_contains $'RotationAnimation on rotation {\n                      from: 0\n                      to: 360\n                      duration: 900\n                      loops: Animation.Infinite\n                      running: github.loading' \
   "a fetch in flight does not show a centered, continuously rotating spinner"
 assert_contains $'hoverEnabled: github.loading\n                    enabled: github.loading\n                    acceptedButtons: Qt.NoButton\n\n                    PanelToolTip {\n                      visible: parent.containsMouse\n                      text: "Updating from GitHub"' \
   "the refresh spinner tooltip is not hover-only or intercepts clicks"
@@ -93,13 +95,13 @@ assert_contains $'pageFlip.stop()\n      settingsOpen = false' \
   "closing the panel leaves it on the settings page"
 assert_contains $'linkBehaviorDropdown.close()\n    repositoryScopeDropdown.close()\n    refreshIntervalDropdown.close()\n    contributionsPositionDropdown.close()\n    if (sortPicker) sortPicker.close()' \
   "leaving settings does not close every settings dropdown"
-assert_contains $'id: readActionStrip\n      visible: linkRow.showReadAction\n      anchors.right: parent.right\n      anchors.top: parent.top\n      anchors.bottom: parent.bottom\n      width: Style.space(32)' \
+assert_contains $'id: readActionStrip\n      visible: linkRow.showReadAction || linkRow.showDismissAction\n      anchors.right: parent.right\n      anchors.top: parent.top\n      anchors.bottom: parent.bottom\n      width: Style.space(32)' \
   "notification read target does not fill the row height at its right edge"
 assert_contains $'anchors.right: readActionStrip.visible ? readActionStrip.left : parent.right\n      anchors.verticalCenter: parent.verticalCenter\n      anchors.leftMargin: Style.space(9)\n      anchors.rightMargin: readActionStrip.visible ? 0 : Style.space(9)' \
   "notification content does not meet the full-height read target"
 assert_contains $'borderSpec: Border.none()\n\n      HoverHandler {\n        onHoveredChanged: if (hovered) root.selectKey(linkRow.cursorKey)\n      }\n\n      Rectangle {\n        anchors.left: parent.left\n        anchors.top: parent.top\n        anchors.bottom: parent.bottom' \
   "notification read target does not use a left-only divider"
-assert_contains $'anchors.fill: parent\n        enabled: github.markingNotificationId !== linkRow.notificationId' \
+assert_contains $'anchors.fill: parent\n        enabled: linkRow.showReadAction ? github.markingNotificationId !== linkRow.notificationId : !github.dismissalBusy' \
   "notification read target does not fill its action strip"
 assert_contains $'function notificationRows() {\n    var page = Math.max(0, Math.min(notificationsPage, notificationPageCount() - 1))' \
   "notifications are not paged in five-item windows"

@@ -16,8 +16,8 @@ The dashboard is ordered by urgency so the most actionable work appears first:
 - **My pull requests** — track the pull requests you opened and the state of their checks
 - **Assigned issues** — keep track of open issues assigned to you
 - **Active GitHub Actions** — monitor queued, pending, requested, waiting, and running workflows
-- **Recent workflow failures** — jump directly to failed, timed-out, or action-required runs
-- **Repositories** — browse the repositories you own, and optionally those you reach through an organization, with open issue, open PR, star, and active workflow counts, plus one-click links to each repository's default branch, pull requests, and latest commit
+- **Recent workflow failures** — jump directly to failed, timed-out, or action-required runs. A later success in the same workflow, source branch (including forks), and trigger hides older failures without extra API requests.
+- **Repositories** — browse the repositories you own, and optionally those you reach through an organization, with activity counts and shortcuts to pull requests, the default branch, and its latest commit.
 
 Repository search, metric filters, and sorting make even large GitHub accounts manageable. Filter to repositories with issues, PRs, stars, or active Actions, then sort by the metric that matters.
 
@@ -106,13 +106,14 @@ omarchy plugin remove robzolkos.github
 | Right or middle click Octocat | Refresh |
 | Click a row | Open it on GitHub; notification rows are also marked read |
 | Gear button in the panel header | Open the settings page |
-| Branch, pull request, and commit buttons on a repository | Open that view of the repository on GitHub |
+| Branch, pull request, and commit buttons on a repository | Open that view on GitHub |
 | Check button on a notification | Mark the thread read immediately, then confirm with GitHub |
 | **Mark all read** in the notifications footer | Arm the bulk mark-as-read |
 | **Confirm?** on the armed button | Mark every notification on screen read |
 | `j` / `k` or arrow keys | Move through visible rows |
 | `Enter` / `Space` | Open the highlighted row |
 | `m` | Mark the highlighted notification read |
+| Check button on a failed run or red PR check, or `d` on the highlighted row | Dismiss that failure locally |
 | `b` / `p` / `c` | Open the highlighted repository's default branch, pull requests, or latest commit |
 | `/` | Focus repository search |
 | `r` | Refresh |
@@ -122,6 +123,8 @@ omarchy plugin remove robzolkos.github
 Rows open through `omarchy-launch-webapp` by default, so GitHub gets a dedicated app window rather than a tab in an already-crowded browser. That helper targets Chromium-based default browsers and falls back to `chromium.desktop`; if you have no Chromium-based browser, switch **Open links** to **Browser tab** and rows open through `xdg-open` using your default URL handler instead. This also lets a workspace-aware browser launcher choose the destination without a separate focus command switching workspaces first.
 
 Activity sections show five items initially and expand to a bounded list of 25. **Open in GitHub** takes you to the corresponding complete GitHub view where one is available.
+
+Failure dismissals survive a restart and are private to the signed-in GitHub account on this machine. A new failed run attempt or a new PR head commit can alert again. Dismissing a PR's red check keeps the PR link visible and does not change anything on GitHub.
 
 The notifications footer also carries **Mark all read**. The first click captures the displayed notification snapshot and changes the label to **Confirm?**; only the second click sends the request. The confirmation lapses after a few seconds, when the panel closes, when a refresh changes the notification list, and whenever another mark is running. Notifications before the newest displayed second are handled in bulk, while displayed threads from that boundary second are marked by ID so same-second arrivals stay unread. The dashboard refreshes from GitHub after every attempt; large inboxes processed asynchronously may briefly retain threads that are already on their way out.
 
@@ -204,9 +207,9 @@ The shell watches local plugin files, making QML iteration fast.
 
 ## How it works
 
-`Service.qml` schedules an executable helper, `omarchy-github-fetch`, which uses `gh api` for authenticated GitHub data, reads the public profile contribution graph with `curl`, and processes responses with `jq`.
+`Service.qml` schedules an executable helper, `omarchy-github-fetch`, which uses `gh api` for authenticated GitHub data, falls back to the public profile contribution graph with `curl` when needed, and processes responses with `jq`.
 
-- The profile graph fragment supplies contribution totals, daily counts, and levels that exactly match the GitHub profile. GraphQL provides a fallback if the fragment is unavailable.
+- The signed-in GraphQL contribution calendar supplies contribution totals, daily counts, and levels. It buckets days in the time zone set on your GitHub account, which is what your profile shows you; the public profile fragment is rendered in UTC for anonymous requests and shifts evening activity onto the next day. The fragment remains a fallback if GraphQL is unavailable.
 - GraphQL retrieves every repository in the configured scope and exact aggregate counts.
 - REST retrieves notifications and workflow runs.
 - GitHub issue search retrieves review requests and assigned issues.

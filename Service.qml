@@ -13,6 +13,7 @@ Item {
     property string state: "loading"
     property string message: "Loading GitHub…"
     property string login: ""
+    property string accountId: ""
     property string fetchedRepositoryScope: "owned"
     property string fetchedAt: ""
     property var notifications: []
@@ -23,6 +24,11 @@ Item {
     property int myPullRequestsTotal: 0
     property var actions: []
     property var failedActions: []
+    property int hiddenFailedActionsCount: 0
+    readonly property var visibleFailedActions: failedActions.filter(function(item) { return !root.isFailureDismissed(item.dismissalKey); })
+    readonly property int manuallyDismissedRunCount: failedActions.length - visibleFailedActions.length
+    readonly property bool dismissalBusy: failureDismissals.saving
+    readonly property string dismissalStatus: failureDismissals.status
     property var repositories: []
     property var warnings: []
     property var rateLimit: null
@@ -68,6 +74,15 @@ Item {
     // set. A caller added later inherits the guard instead of having to know.
     readonly property bool marking: markProcess.running
     readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", 900, 60, 3600)
+    readonly property bool includeArchived: boolSetting("includeArchived", false)
+    readonly property bool includeForks: boolSetting("includeForks", false)
+    readonly property string repositoryPolicy: [repositoryMode(), includeArchived, includeForks].join(":")
+    onRepositoryPolicyChanged: {
+        // The helper invalidates a cache from a different policy. Coalesce a
+        // settings update's binding changes before starting the refresh.
+        if (settingsReady)
+            Qt.callLater(root.automaticRefresh);
+    }
     readonly property int unreadCount: notifications.length
     readonly property int actionCount: actions.length
     // A broken check on your own pull request is the kind of thing the bar icon
@@ -75,7 +90,7 @@ Item {
     // excluded: a red check on work you have not offered up yet is expected,
     // and it would leave the icon permanently lit.
     readonly property int failingPullRequestCount: myPullRequests.filter(function(item) {
-        return !item.draft && root.isBrokenCheck(item.checks);
+        return !item.draft && root.isBrokenCheck(item.checks) && !root.isFailureDismissed(item.dismissalKey);
     }).length
     readonly property bool iconAlwaysUnlit: boolSetting("iconAlwaysUnlit", false)
     // An unrecognised value falls back to the web app window rather than the
@@ -89,6 +104,16 @@ Item {
         var value = String(checks || "");
         return value === "FAILURE" || value === "ERROR";
     }
+
+    FailureDismissals {
+        id: failureDismissals
+        accountId: root.accountId
+        helperPath: root.helperPath()
+    }
+
+    function isFailureDismissed(key) { return failureDismissals.contains(key); }
+    function canDismissFailure(key) { return failureDismissals.canDismiss(key); }
+    function dismissFailure(key) { return failureDismissals.dismiss(key); }
 
     function isRunningCheck(checks) {
         var value = String(checks || "");
@@ -140,7 +165,7 @@ Item {
     }
 
     function command(automatic) {
-        var argv = [helperPath(), "--include-archived", boolSetting("includeArchived", false) ? "true" : "false", "--include-forks", boolSetting("includeForks", false) ? "true" : "false", "--repository-scope", repositoryMode(), "--include-archived-reviews", boolSetting("includeArchivedReviewRequests", false) ? "true" : "false", "--include-draft-reviews", boolSetting("includeDraftReviewRequests", false) ? "true" : "false", "--include-contributions", includeContributions ? "true" : "false", "--action-scan", actionMode(), "--action-repo-limit", String(intSetting("actionScanRepoLimit", 15, 5, 200)), "--concurrency", String(intSetting("actionScanConcurrency", 6, 1, 12)), "--failed-days", String(intSetting("failedActionDays", 7, 1, 30)), "--failed-limit", String(intSetting("failedActionLimit", 20, 1, 100))];
+        var argv = [helperPath(), "--include-archived", includeArchived ? "true" : "false", "--include-forks", includeForks ? "true" : "false", "--repository-scope", repositoryMode(), "--include-archived-reviews", boolSetting("includeArchivedReviewRequests", false) ? "true" : "false", "--include-draft-reviews", boolSetting("includeDraftReviewRequests", false) ? "true" : "false", "--include-contributions", includeContributions ? "true" : "false", "--action-scan", actionMode(), "--action-repo-limit", String(intSetting("actionScanRepoLimit", 15, 5, 200)), "--concurrency", String(intSetting("actionScanConcurrency", 6, 1, 12)), "--failed-days", String(intSetting("failedActionDays", 7, 1, 30)), "--failed-limit", String(intSetting("failedActionLimit", 20, 1, 100))];
         if (automatic)
             argv = argv.concat(["--automatic", "--refresh-interval", String(refreshIntervalSec)]);
         return argv;
@@ -341,7 +366,13 @@ Item {
             state = incomingState;
             message = String(data.message || "");
             if (!preserveReadyDashboard) {
+                var previousAccount = accountId;
                 login = String(data.login || "");
+                accountId = String(data.accountId || "");
+                // Also pick up a file first created by another panel since
+                // this one tried to watch the previously missing directory.
+                if (previousAccount === accountId)
+                    failureDismissals.reload();
                 fetchedRepositoryScope = String(data.repositoryScope || "owned");
                 fetchedAt = String(data.fetchedAt || "");
                 notifications = visibleNotifications(data.notifications);
@@ -352,6 +383,7 @@ Item {
                 myPullRequestsTotal = Number(data.myPullRequestsTotal) || myPullRequests.length;
                 actions = Array.isArray(data.actions) ? data.actions : [];
                 failedActions = Array.isArray(data.failedActions) ? data.failedActions : [];
+                hiddenFailedActionsCount = Number.isInteger(data.hiddenFailedActionsCount) && data.hiddenFailedActionsCount > 0 ? data.hiddenFailedActionsCount : 0;
                 repositories = Array.isArray(data.repositories) ? data.repositories : [];
                 contributions = data.contributions && Array.isArray(data.contributions.days) ? data.contributions : {total: 0, days: []};
                 warnings = Array.isArray(data.warnings) ? data.warnings : [];
