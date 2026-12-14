@@ -24,6 +24,7 @@ if "$HELPER" --mark-all-read-before 2020-01-03T00:00:00Z --mark-boundary-notific
 sandbox=$(mktemp -d)
 trap 'rm -rf "$sandbox"' EXIT
 export XDG_CACHE_HOME="$sandbox/cache"
+export XDG_STATE_HOME="$sandbox/state"
 export GH_TEST_LOG="$sandbox/gh-calls"
 : >"$GH_TEST_LOG"
 ln -s "$(command -v jq)" "$sandbox/jq"
@@ -121,7 +122,7 @@ JSON
     # The second node carries no rollup, which must land as NONE rather than
     # being conflated with a pending run.
     cat <<'JSON'
-{"data":{"search":{"issueCount":2,"nodes":[{"number":7,"title":"Ship it","url":"https://github.com/octocat/hello/pull/7","updatedAt":"2026-01-05T00:00:00Z","isDraft":false,"repository":{"nameWithOwner":"octocat/hello"},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]}},{"number":9,"title":"No CI here","url":"https://github.com/octocat/quiet/pull/9","updatedAt":"2026-01-04T00:00:00Z","isDraft":true,"repository":{"nameWithOwner":"octocat/quiet"},"commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}]}}}
+{"data":{"search":{"issueCount":2,"nodes":[{"id":"PR_7","headRefOid":"0123456789abcdef0123456789abcdef01234567","number":7,"title":"Ship it","url":"https://github.com/octocat/hello/pull/7","updatedAt":"2026-01-05T00:00:00Z","isDraft":false,"repository":{"nameWithOwner":"octocat/hello"},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]}},{"number":9,"title":"No CI here","url":"https://github.com/octocat/quiet/pull/9","updatedAt":"2026-01-04T00:00:00Z","isDraft":true,"repository":{"nameWithOwner":"octocat/quiet"},"commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}]}}}
 JSON
     exit 0
   fi
@@ -134,7 +135,7 @@ JSON
     exit 0
   fi
   cat <<'JSON'
-{"data":{"viewer":{"login":"octocat","repositories":{"nodes":[{"name":"hello","nameWithOwner":"octocat/hello","url":"https://github.com/octocat/hello","isArchived":false,"isFork":false,"stargazerCount":42,"updatedAt":"2026-01-01T00:00:00Z","issues":{"totalCount":3},"pullRequests":{"totalCount":2}},{"name":"old","nameWithOwner":"octocat/old","url":"https://github.com/octocat/old","isArchived":true,"isFork":false,"stargazerCount":1,"updatedAt":"2020-01-01T00:00:00Z","issues":{"totalCount":0},"pullRequests":{"totalCount":0}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}},"rateLimit":{"remaining":4999,"resetAt":"2026-01-01T01:00:00Z","cost":1}}}
+{"data":{"viewer":{"login":"octocat","databaseId":123,"repositories":{"nodes":[{"name":"hello","nameWithOwner":"octocat/hello","url":"https://github.com/octocat/hello","isArchived":false,"isFork":false,"stargazerCount":42,"updatedAt":"2026-01-01T00:00:00Z","issues":{"totalCount":3},"pullRequests":{"totalCount":2}},{"name":"old","nameWithOwner":"octocat/old","url":"https://github.com/octocat/old","isArchived":true,"isFork":false,"stargazerCount":1,"updatedAt":"2020-01-01T00:00:00Z","issues":{"totalCount":0},"pullRequests":{"totalCount":0}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}},"rateLimit":{"remaining":4999,"resetAt":"2026-01-01T01:00:00Z","cost":1}}}
 JSON
   exit 0
 fi
@@ -174,7 +175,7 @@ JSON
     fi
     jq -n --arg now "$now" '{workflow_runs:[range(100)|{id:(2000+.),name:"Passed",status:"completed",conclusion:"success",created_at:$now,updated_at:$now}]}'
     cat <<JSON
-{"workflow_runs":[{"id":11,"name":"Test","status":"completed","conclusion":"failure","head_branch":"main","html_url":"https://github.com/octocat/hello/actions/runs/11","created_at":"$now","updated_at":"$now"}]}
+{"workflow_runs":[{"id":11,"run_attempt":1,"name":"Test","status":"completed","conclusion":"failure","head_branch":"main","html_url":"https://github.com/octocat/hello/actions/runs/11","created_at":"$now","updated_at":"$now"}]}
 JSON
   else
     printf '%s\n' '{"workflow_runs":[]}'
@@ -186,12 +187,14 @@ GH
 chmod +x "$sandbox/gh"
 out=$(PATH="$sandbox:$PATH" "$HELPER" --action-scan all --failed-days 7 --failed-limit 5)
 sort "$GH_TEST_LOG" >"$sandbox/actions-baseline-calls"
+[[ $(stat -c %a "$XDG_STATE_HOME/omarchy-github") == 700 ]] || fail "refresh did not prepare a private dismissal directory for watchers"
 assert_jq '.state == "ready" and .login == "octocat"' "$out" "ready state"
 assert_jq '.repositories|length == 1 and .[0].issues == 3 and .[0].prs == 2 and .[0].stars == 42 and .[0].activeActions == 1' "$out" "repository metrics"
 assert_jq '.notifications|length == 2 and .[0].url == "https://github.com/octocat/hello/pull/7" and .[1].url == "https://github.com/octocat/hello"' "$out" "type-aware notification conversion and fallback"
 assert_jq '.reviewRequests|length == 1 and .[0].repository == "octocat/hello"' "$out" "review requests"
 assert_jq '(.assignedIssues|length == 1) and (.assignedIssues[0].url|endswith("/issues/8"))' "$out" "assigned issues"
 assert_jq '(.actions|length == 1) and (.failedActions|length == 1)' "$out" "active and failed actions separated"
+assert_jq '.accountId == "123" and .failedActions[0].dismissalKey == "run:11:1" and .myPullRequests[0].dismissalKey == "pr:PR_7:0123456789abcdef0123456789abcdef01234567"' "$out" "failure dismissal identities come from the account, run attempt, and PR head"
 assert_jq '.repositoryScope == "owned"' "$out" "default repository scope reported"
 assert_jq '.rateLimit.remaining == 4999 and (.warnings|length) == 0' "$out" "rate limit and warnings"
 assert_jq '(.contributions.total == 14) and (.contributions.days|length == 14)' "$out" "contribution calendar comes from the signed-in GraphQL calendar"
@@ -325,6 +328,22 @@ mark_all_failed_status=$?
 set -e
 [[ $mark_all_failed_status -eq 1 ]] || fail "failed bulk mark returned status $mark_all_failed_status"
 assert_jq '.state == "error" and .lastReadAt == "2020-01-01T00:00:00Z"' "$mark_all_failed" "failed mark all reports an error"
+
+: >"$GH_TEST_LOG"
+pr_key=pr:PR_7:0123456789abcdef0123456789abcdef01234567
+PATH="$sandbox:$PATH" "$HELPER" --dismiss-failure 123 run:11:1 & first_dismissal=$!
+PATH="$sandbox:$PATH" "$HELPER" --dismiss-failure 123 "$pr_key" & second_dismissal=$!
+wait "$first_dismissal"; wait "$second_dismissal"
+PATH="$sandbox:$PATH" "$HELPER" --dismiss-failure 456 run:11:2
+PATH="$sandbox:$PATH" "$HELPER" --dismiss-failure 123 run:11:1
+store="$XDG_STATE_HOME/omarchy-github"
+assert_jq '.accountId == "123" and (.keys | sort) == ["pr:PR_7:0123456789abcdef0123456789abcdef01234567","run:11:1"]' "$(<"$store/dismissed-123.json")" "concurrent and repeated dismissals persist once per version"
+assert_jq '.accountId == "456" and .keys == ["run:11:2"]' "$(<"$store/dismissed-456.json")" "dismissals have separate account files"
+[[ $(stat -c %a "$store") == 700 && $(stat -c %a "$store/dismissed-123.json") == 600 ]] || fail "dismissals are not private"
+if PATH="$sandbox:$PATH" "$HELPER" --dismiss-failure ../123 run:11:1 2>/dev/null; then fail "invalid dismissal account accepted"; fi
+if PATH="$sandbox:$PATH" "$HELPER" --dismiss-failure 123 pr:PR_7:invalid 2>/dev/null; then fail "invalid dismissal key accepted"; fi
+if XDG_STATE_HOME="$store/dismissed-123.json" PATH="$sandbox:$PATH" "$HELPER" --dismiss-failure 123 run:12:1 2>/dev/null; then fail "unwritable dismissal state reported success"; fi
+[[ ! -s $GH_TEST_LOG ]] || fail "local dismissal made a GitHub API call"
 
 mkdir "$sandbox/failbin"
 cat >"$sandbox/failbin/mktemp" <<'SH'

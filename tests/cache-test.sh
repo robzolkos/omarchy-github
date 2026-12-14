@@ -6,6 +6,7 @@ HELPER="$ROOT/omarchy-github-fetch"
 sandbox=$(mktemp -d)
 trap 'rm -rf "$sandbox"' EXIT
 mkdir "$sandbox/bin"
+export XDG_STATE_HOME="$sandbox/state"
 export GH_TEST_LOG="$sandbox/gh.log"
 export GH_SCENARIO=ready
 export GH_GUARD="$sandbox/api-active"

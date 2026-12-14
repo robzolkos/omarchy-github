@@ -13,6 +13,7 @@ Item {
     property string state: "loading"
     property string message: "Loading GitHub…"
     property string login: ""
+    property string accountId: ""
     property string fetchedRepositoryScope: "owned"
     property string fetchedAt: ""
     property var notifications: []
@@ -24,6 +25,10 @@ Item {
     property var actions: []
     property var failedActions: []
     property int hiddenFailedActionsCount: 0
+    readonly property var visibleFailedActions: failedActions.filter(function(item) { return !root.isFailureDismissed(item.dismissalKey); })
+    readonly property int manuallyDismissedRunCount: failedActions.length - visibleFailedActions.length
+    readonly property bool dismissalBusy: failureDismissals.saving
+    readonly property string dismissalStatus: failureDismissals.status
     property var repositories: []
     property var warnings: []
     property var rateLimit: null
@@ -85,7 +90,7 @@ Item {
     // excluded: a red check on work you have not offered up yet is expected,
     // and it would leave the icon permanently lit.
     readonly property int failingPullRequestCount: myPullRequests.filter(function(item) {
-        return !item.draft && root.isBrokenCheck(item.checks);
+        return !item.draft && root.isBrokenCheck(item.checks) && !root.isFailureDismissed(item.dismissalKey);
     }).length
     readonly property bool iconAlwaysUnlit: boolSetting("iconAlwaysUnlit", false)
     // An unrecognised value falls back to the web app window rather than the
@@ -99,6 +104,16 @@ Item {
         var value = String(checks || "");
         return value === "FAILURE" || value === "ERROR";
     }
+
+    FailureDismissals {
+        id: failureDismissals
+        accountId: root.accountId
+        helperPath: root.helperPath()
+    }
+
+    function isFailureDismissed(key) { return failureDismissals.contains(key); }
+    function canDismissFailure(key) { return failureDismissals.canDismiss(key); }
+    function dismissFailure(key) { return failureDismissals.dismiss(key); }
 
     function isRunningCheck(checks) {
         var value = String(checks || "");
@@ -351,7 +366,13 @@ Item {
             state = incomingState;
             message = String(data.message || "");
             if (!preserveReadyDashboard) {
+                var previousAccount = accountId;
                 login = String(data.login || "");
+                accountId = String(data.accountId || "");
+                // Also pick up a file first created by another panel since
+                // this one tried to watch the previously missing directory.
+                if (previousAccount === accountId)
+                    failureDismissals.reload();
                 fetchedRepositoryScope = String(data.repositoryScope || "owned");
                 fetchedAt = String(data.fetchedAt || "");
                 notifications = visibleNotifications(data.notifications);

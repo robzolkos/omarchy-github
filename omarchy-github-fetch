@@ -17,6 +17,7 @@ failed_limit=20
 mark_notification=""
 mark_all_before=""
 mark_boundary_notifications=()
+dismiss_failure=false
 automatic=false
 refresh_interval=900
 
@@ -45,6 +46,7 @@ Usage: omarchy-github-fetch [options]
   --mark-boundary-notification ID
                                 Preserve same-second arrivals by marking only
                                 the fetched boundary thread ID (repeatable)
+  --dismiss-failure ACCOUNT KEY  Remember a versioned failure dismissal locally
   --automatic                   Honor cache freshness for a scheduled refresh
   --refresh-interval N          Automatic refresh interval in seconds
 EOF
@@ -69,6 +71,7 @@ while (($#)); do
     --mark-notification-read) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; mark_notification=$2; shift 2 ;;
     --mark-all-read-before) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; mark_all_before=$2; shift 2 ;;
     --mark-boundary-notification) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; mark_boundary_notifications+=("$2"); shift 2 ;;
+    --dismiss-failure) [[ $# -ge 3 ]] || { echo "--dismiss-failure requires an account and key" >&2; exit 2; }; dismiss_failure=true; dismiss_account=$2; dismiss_key=$3; shift 3 ;;
     --automatic) automatic=true; shift ;;
     --refresh-interval) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; refresh_interval=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -92,6 +95,39 @@ emit_state() {
 }
 
 command -v jq >/dev/null 2>&1 || { printf '%s\n' '{"schemaVersion":1,"state":"error","message":"jq is required.","notifications":[],"reviewRequests":[],"assignedIssues":[],"myPullRequests":[],"myPullRequestsTotal":0,"actions":[],"failedActions":[],"hiddenFailedActionsCount":0,"repositories":[],"warnings":[],"contributions":{"total":0,"days":[]}}' ; exit 0; }
+dismissal_dir="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/omarchy-github"
+# Local state lives outside the refresh cache and never needs a GitHub token.
+# Serialize writes per account so clicks from two panels cannot overwrite one another.
+if [[ $dismiss_failure == true ]]; then
+  if [[ ! $dismiss_account =~ ^[1-9][0-9]{0,17}$ ]] ||
+     [[ ! $dismiss_key =~ ^run:[1-9][0-9]{0,17}:[1-9][0-9]{0,8}$ &&
+        ! $dismiss_key =~ ^pr:[A-Za-z0-9_+/=-]{1,128}:[0-9a-f]{40}$ ]] ||
+     [[ -n $mark_notification || -n $mark_all_before || ${#mark_boundary_notifications[@]} -ne 0 ]]; then
+    echo "Invalid failure dismissal." >&2
+    exit 2
+  fi
+  if ! (
+    umask 077
+    mkdir -p "$dismissal_dir" && chmod 700 "$dismissal_dir" || exit 1
+    file="$dismissal_dir/dismissed-$dismiss_account.json"
+    exec {dismiss_lock_fd}>"$dismissal_dir/dismissed-$dismiss_account.lock" || exit 1
+    flock "$dismiss_lock_fd" || exit 1
+    source=/dev/null
+    if [[ -f $file && $(wc -c <"$file") -le 131072 ]]; then source=$file; fi
+    next=$(mktemp "$file.XXXXXX") || exit 1
+    trap 'rm -f -- "$next"' EXIT
+    jq -n --rawfile previous "$source" --arg account "$dismiss_account" --arg key "$dismiss_key" '
+      ((try ($previous | fromjson | objects) catch null) // {}) as $saved |
+      (if $saved.accountId == $account and ($saved.keys | type == "array") then $saved.keys else [] end) |
+      map(select(type == "string" and length <= 172 and . != $key)) + [$key] |
+      {accountId:$account, keys:.[-500:]}
+    ' >"$next" && mv -f -- "$next" "$file"
+  ); then
+    echo "Could not save the failure dismissal." >&2
+    exit 1
+  fi
+  exit 0
+fi
 if [[ -n $mark_notification && ! $mark_notification =~ ^[0-9]+$ ]]; then
   jq -n --arg id "$mark_notification" '{state:"error",message:"Invalid notification thread id.",notificationId:$id}'
   exit 2
@@ -141,6 +177,12 @@ if [[ ! $credential_fingerprint =~ ^[0-9a-f]{64}$ ]]; then
 fi
 export GH_TOKEN="$credential_token"
 unset GITHUB_TOKEN credential_token
+
+# FileView watches the parent directory when the account has no saved file yet.
+# Failure to prepare local state must not prevent the GitHub dashboard loading.
+if [[ -z $mark_notification && -z $mark_all_before && ! -d $dismissal_dir ]]; then
+  (umask 077; mkdir -p "$dismissal_dir") 2>/dev/null || :
+fi
 
 normalized_bool() {
   if bool "$1"; then printf true; else printf false; fi
@@ -489,13 +531,15 @@ printf '[]\n' >"$tmp/mypulls.json"
 printf '0\n' >"$tmp/mypulls-total.json"
 # GraphQL variables are intentionally literal here and supplied with -F.
 # shellcheck disable=SC2016
-if my_pulls=$(gh api graphql -f query='query($search:String!) { search(query:$search,type:ISSUE,first:50) { issueCount nodes { ... on PullRequest { number title url updatedAt isDraft repository { nameWithOwner } commits(last:1) { nodes { commit { statusCheckRollup { state } } } } } } } }' -F search="$my_pr_search" 2>"$tmp/mypulls.err"); then
+if my_pulls=$(gh api graphql -f query='query($search:String!) { search(query:$search,type:ISSUE,first:50) { issueCount nodes { ... on PullRequest { id number title url updatedAt isDraft headRefOid repository { nameWithOwner } commits(last:1) { nodes { commit { statusCheckRollup { state } } } } } } } }' -F search="$my_pr_search" 2>"$tmp/mypulls.err"); then
   # A pull request with no configured workflows reports a null rollup, which is
   # a distinct state from pending and must not be rendered as one.
   printf '%s\n' "$my_pulls" | jq '[.data.search.nodes[] | select(.number != null) |
     {id:((.repository.nameWithOwner // "") + "#" + (.number|tostring)),number,title:(.title // ""),
      repository:(.repository.nameWithOwner // ""),url:(.url // ""),updatedAt:(.updatedAt // ""),
-     draft:(.isDraft // false),checks:(.commits.nodes[0].commit.statusCheckRollup.state // "NONE")}]
+     draft:(.isDraft // false),checks:(.commits.nodes[0].commit.statusCheckRollup.state // "NONE"),
+     dismissalKey:(if ((.id // "") | test("^[A-Za-z0-9_+/=-]{1,128}$")) and ((.headRefOid // "") | test("^[0-9a-f]{40}$"))
+                   then "pr:\(.id):\(.headRefOid)" else "" end)}]
     | sort_by(.updatedAt) | reverse' >"$tmp/mypulls.json" 2>/dev/null || { printf '[]\n' >"$tmp/mypulls.json"; printf '%s\n' 'my-pull-requests: invalid API response' >>"$warnings"; }
   printf '%s\n' "$my_pulls" | jq '.data.search.issueCount // 0' >"$tmp/mypulls-total.json" 2>/dev/null || printf '0\n' >"$tmp/mypulls-total.json"
 else
@@ -510,9 +554,10 @@ while :; do
   # the configured scope, including private repositories reached through an
   # organization. `$cursor` belongs to GraphQL; only validated values expand.
   # shellcheck disable=SC2016
-  if ! page=$(gh api graphql -f query='query($cursor:String) { viewer { login repositories(first:100,after:$cursor,ownerAffiliations:'"$repository_affiliations"',affiliations:'"$repository_affiliations"',orderBy:{field:UPDATED_AT,direction:DESC}) { nodes { name nameWithOwner url isArchived isFork stargazerCount updatedAt issues(states:OPEN){totalCount} pullRequests(states:OPEN){totalCount} } pageInfo { hasNextPage endCursor } } } rateLimit { remaining resetAt cost } }' -F cursor="$cursor" 2>"$tmp/graphql.err"); then api_error repositories "$tmp/graphql.err"; graphql_ok=false; break; fi
+  if ! page=$(gh api graphql -f query='query($cursor:String) { viewer { login databaseId repositories(first:100,after:$cursor,ownerAffiliations:'"$repository_affiliations"',affiliations:'"$repository_affiliations"',orderBy:{field:UPDATED_AT,direction:DESC}) { nodes { name nameWithOwner url isArchived isFork stargazerCount updatedAt issues(states:OPEN){totalCount} pullRequests(states:OPEN){totalCount} } pageInfo { hasNextPage endCursor } } } rateLimit { remaining resetAt cost } }' -F cursor="$cursor" 2>"$tmp/graphql.err"); then api_error repositories "$tmp/graphql.err"; graphql_ok=false; break; fi
   printf '%s\n' "$page" >"$tmp/page.json"
   login=$(jq -r '.data.viewer.login // ""' "$tmp/page.json")
+  account_id=$(jq -r '(.data.viewer.databaseId // "") | tostring' "$tmp/page.json")
   jq '[.data.viewer.repositories.nodes[] | {name,nameWithOwner,url,archived:.isArchived,fork:.isFork,stars:.stargazerCount,issues:.issues.totalCount,prs:.pullRequests.totalCount,updatedAt,activeActions:0}]' "$tmp/page.json" >"$tmp/page.repos"
   jq -s '.[0]+.[1]' "$tmp/repos.json" "$tmp/page.repos" >"$tmp/repos.next" && mv "$tmp/repos.next" "$tmp/repos.json"
   jq '.data.rateLimit // null' "$tmp/page.json" >"$tmp/rate.json"
@@ -573,6 +618,8 @@ if [[ $action_scan != off && $(jq 'length' "$tmp/repos.json") -gt 0 ]]; then
                      .conclusion == "action_required" or .conclusion == "startup_failure") and
                      ((.createdAt | fromdateiso8601) >= $cutoff))] as $failures |
     [$failures[] | select(.comparisonKey == null or ($successes[.comparisonKey] // 0) <= .runNumber) |
+      .dismissalKey = (if ([.id, .runAttempt] | all(type == "number" and . > 0 and . == floor))
+                       then "run:\(.id):\(.runAttempt)" else "" end) |
       del(.comparisonKey, .runNumber, .runAttempt)] as $unresolved |
     {runs:($unresolved | sort_by(.updatedAt) | reverse | .[:$limit]),
      hidden:(($failures | length) - ($unresolved | length))}
@@ -674,7 +721,7 @@ elif [[ $graphql_rate_exhausted == true ]] ||
 fi
 
 payload="$tmp/payload.json"
-jq -n --arg state "$state" --arg message "$message" --arg login "${login:-}" --arg scope "$repository_scope" --slurpfile notifications "$tmp/notifications.json" --slurpfile reviews "$tmp/reviews.json" --slurpfile issues "$tmp/issues.json" --slurpfile mypulls "$tmp/mypulls.json" --slurpfile mypullstotal "$tmp/mypulls-total.json" --slurpfile actions "$tmp/actions.json" --slurpfile failed "$tmp/failed.json" --slurpfile repositories "$tmp/repos.json" --slurpfile contributions "$tmp/contributions.json" --argjson warnings "$warnings_json" --slurpfile rate "$tmp/rate.json" '{schemaVersion:1,state:$state,message:$message,login:$login,repositoryScope:$scope,fetchedAt:(now|todateiso8601),notifications:$notifications[0],reviewRequests:$reviews[0],assignedIssues:$issues[0],myPullRequests:$mypulls[0],myPullRequestsTotal:$mypullstotal[0],actions:$actions[0],failedActions:$failed[0].runs,hiddenFailedActionsCount:$failed[0].hidden,repositories:$repositories[0],contributions:$contributions[0],warnings:$warnings,rateLimit:$rate[0]}' >"$payload"
+jq -n --arg state "$state" --arg message "$message" --arg login "${login:-}" --arg account "${account_id:-}" --arg scope "$repository_scope" --slurpfile notifications "$tmp/notifications.json" --slurpfile reviews "$tmp/reviews.json" --slurpfile issues "$tmp/issues.json" --slurpfile mypulls "$tmp/mypulls.json" --slurpfile mypullstotal "$tmp/mypulls-total.json" --slurpfile actions "$tmp/actions.json" --slurpfile failed "$tmp/failed.json" --slurpfile repositories "$tmp/repos.json" --slurpfile contributions "$tmp/contributions.json" --argjson warnings "$warnings_json" --slurpfile rate "$tmp/rate.json" '{schemaVersion:1,state:$state,message:$message,login:$login,accountId:$account,repositoryScope:$scope,fetchedAt:(now|todateiso8601),notifications:$notifications[0],reviewRequests:$reviews[0],assignedIssues:$issues[0],myPullRequests:$mypulls[0],myPullRequestsTotal:$mypullstotal[0],actions:$actions[0],failedActions:$failed[0].runs,hiddenFailedActionsCount:$failed[0].hidden,repositories:$repositories[0],contributions:$contributions[0],warnings:$warnings,rateLimit:$rate[0]}' >"$payload"
 
 if [[ $state == invalid-credentials ]]; then
   rm -f "$cache_file"
