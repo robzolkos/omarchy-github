@@ -1,0 +1,18 @@
+{
+  "hover.heading": { "one": "%1 item needs attention", "other": "%1 items need attention" },
+  "hover.empty": "No unread notifications or tracked failures",
+  "hover.unavailable": "Open GitHub to check dashboard status",
+  "hover.cached": "Cached · %1",
+  "hover.untitled": "Untitled",
+  "hover.repositoryItem": "%1 — %2",
+  "hover.notification": "Notification · %1",
+  "hover.pull": "PR check · %1",
+  "hover.workflow": "Workflow · %1",
+  "hover.more": "+%1 more",
+  "hover.totals": "Unread: %1 · Red PRs: %2 · Failed runs: %3",
+  "agent.button": "Ask agent · copy a prompt",
+  "agent.empty": "No tracked items to hand off",
+  "agent.writing": "Preparing the local attention report…",
+  "agent.copied": "Prompt copied. Paste it into your agent when ready.",
+  "agent.error": "Could not prepare the report or copy its prompt. Check wl-copy and try again."
+}

@@ -1,20 +1,16 @@
 import QtQml
+import "GitHubHost.js" as GitHubHost
 
 QtObject {
   property string linkBehavior: "Web app window"
-  property string githubUrl: "https://github.com"
+  property string githubUrl: GitHubHost.defaultUrl
 
   signal browserLaunchRequested(var argv)
   signal webAppLaunchRequested(var argv)
 
   function isAllowedUrl(url) {
-    var value = String(url || "")
-    var base = String(githubUrl || "").replace(/\/+$/, "")
-    if (!/^https?:\/\/[^\/?#]+(?:\/[^?#]*)?$/.test(base)) return false
-    // API data may supply link targets, so constrain them to the configured
-    // GitHub origin and optional installation path.
-    var escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-    return new RegExp("^" + escaped + "(?:[/?#]|$)").test(value)
+    // API data cannot select another origin or opt the launcher out of HTTPS.
+    return GitHubHost.ownsUrl(githubUrl, String(url || ""))
   }
 
   function openUrl(url) {

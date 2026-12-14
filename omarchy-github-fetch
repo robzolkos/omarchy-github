@@ -18,14 +18,14 @@ failed_limit=20
 mark_notification=""
 mark_all_before=""
 mark_boundary_notifications=()
+dismiss_failure=false
 automatic=false
 refresh_interval=900
 
 usage() {
   cat <<'EOF'
 Usage: omarchy-github-fetch [options]
-  --github-url URL              GitHub.com or GitHub Enterprise base URL
-                                (default: https://github.com)
+  --github-url URL              HTTPS GitHub origin (default: https://github.com)
   --include-archived BOOL       Include archived repositories (default: false)
   --include-forks BOOL          Include repositories that are forks (default: false)
   --include-archived-reviews BOOL
@@ -48,6 +48,7 @@ Usage: omarchy-github-fetch [options]
   --mark-boundary-notification ID
                                 Preserve same-second arrivals by marking only
                                 the fetched boundary thread ID (repeatable)
+  --dismiss-failure ACCOUNT KEY  Remember a versioned failure dismissal locally
   --automatic                   Honor cache freshness for a scheduled refresh
   --refresh-interval N          Automatic refresh interval in seconds
 EOF
@@ -73,6 +74,7 @@ while (($#)); do
     --mark-notification-read) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; mark_notification=$2; shift 2 ;;
     --mark-all-read-before) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; mark_all_before=$2; shift 2 ;;
     --mark-boundary-notification) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; mark_boundary_notifications+=("$2"); shift 2 ;;
+    --dismiss-failure) [[ $# -ge 3 ]] || { echo "--dismiss-failure requires an account and key" >&2; exit 2; }; dismiss_failure=true; dismiss_account=$2; dismiss_key=$3; shift 3 ;;
     --automatic) automatic=true; shift ;;
     --refresh-interval) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; refresh_interval=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -87,30 +89,61 @@ if ! integer "$failed_limit" || ((failed_limit < 1 || failed_limit > 100)); then
 if ! integer "$refresh_interval" || ((refresh_interval < 60 || refresh_interval > 3600)); then echo "invalid --refresh-interval" >&2; exit 2; fi
 [[ $action_scan == off || $action_scan == recent || $action_scan == all ]] || { echo "invalid --action-scan" >&2; exit 2; }
 [[ $repository_scope == owned || $repository_scope == organizations ]] || { echo "invalid --repository-scope" >&2; exit 2; }
+github_url=${github_url,,}
 github_url=${github_url%"${github_url##*[!/]}"}
-if [[ ! $github_url =~ ^https?://[^/?#]+(/[^?#]*)?$ ]]; then echo "invalid --github-url" >&2; exit 2; fi
-github_authority=${github_url#*://}
-github_authority=${github_authority%%/*}
-[[ -n $github_authority && $github_authority != *@* ]] || { echo "invalid --github-url" >&2; exit 2; }
-export GH_HOST="$github_authority"
-github_authority_lower=${github_authority,,}
-github_scheme=${github_url%%://*}
-if [[ $github_authority_lower == github.com ]]; then
-  github_api_url="https://api.github.com"
-elif [[ $github_authority_lower == *.ghe.com ]]; then
-  github_api_url="$github_scheme://api.$github_authority"
-else
-  github_api_url="$github_url/api/v3"
+dns_label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+if [[ ! $github_url =~ ^https://$dns_label(\.$dns_label)+$ || ${#github_url} -gt 261 ]]; then
+  echo "--github-url must be an HTTPS origin without a port, path, or credentials." >&2; exit 2
 fi
+github_host=${github_url#https://}
+export GH_HOST="$github_host"
+case $github_host in
+  github.com) github_api_url=https://api.github.com; state_suffix= ;;
+  *.ghe.com) github_api_url="https://api.$github_host"; state_suffix="/hosts/$github_host" ;;
+  *) github_api_url="$github_url/api/v3"; state_suffix="/hosts/$github_host" ;;
+esac
 # Interpolated into the GraphQL document, so it comes from the validated enum
 # above. The argument itself never reaches the query.
 if [[ $repository_scope == organizations ]]; then repository_affiliations="[OWNER,ORGANIZATION_MEMBER]"; else repository_affiliations="OWNER"; fi
 
 emit_state() {
-  jq -n --arg state "$1" --arg message "$2" --arg scope "$repository_scope" '{schemaVersion:1,state:$state,message:$message,login:"",repositoryScope:$scope,fetchedAt:(now|todateiso8601),notifications:[],reviewRequests:[],assignedIssues:[],myPullRequests:[],myPullRequestsTotal:0,actions:[],failedActions:[],repositories:[],warnings:[],contributions:{total:0,days:[]},rateLimit:null}'
+  jq -n --arg state "$1" --arg message "$2" --arg scope "$repository_scope" '{schemaVersion:1,state:$state,message:$message,login:"",repositoryScope:$scope,fetchedAt:(now|todateiso8601),notifications:[],reviewRequests:[],assignedIssues:[],myPullRequests:[],myPullRequestsTotal:0,actions:[],failedActions:[],hiddenFailedActionsCount:0,repositories:[],warnings:[],contributions:{total:0,days:[]},rateLimit:null}'
 }
 
-command -v jq >/dev/null 2>&1 || { printf '%s\n' '{"schemaVersion":1,"state":"error","message":"jq is required.","notifications":[],"reviewRequests":[],"assignedIssues":[],"myPullRequests":[],"myPullRequestsTotal":0,"actions":[],"failedActions":[],"repositories":[],"warnings":[],"contributions":{"total":0,"days":[]}}' ; exit 0; }
+command -v jq >/dev/null 2>&1 || { printf '%s\n' '{"schemaVersion":1,"state":"error","message":"jq is required.","notifications":[],"reviewRequests":[],"assignedIssues":[],"myPullRequests":[],"myPullRequestsTotal":0,"actions":[],"failedActions":[],"hiddenFailedActionsCount":0,"repositories":[],"warnings":[],"contributions":{"total":0,"days":[]}}' ; exit 0; }
+dismissal_dir="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/omarchy-github$state_suffix"
+# Local state lives outside the refresh cache and never needs a GitHub token.
+# Serialize writes per account so clicks from two panels cannot overwrite one another.
+if [[ $dismiss_failure == true ]]; then
+  if [[ ! $dismiss_account =~ ^[1-9][0-9]{0,17}$ ]] ||
+     [[ ! $dismiss_key =~ ^run:[1-9][0-9]{0,17}:[1-9][0-9]{0,8}$ &&
+        ! $dismiss_key =~ ^pr:[A-Za-z0-9_+/=-]{1,128}:[0-9a-f]{40}$ ]] ||
+     [[ -n $mark_notification || -n $mark_all_before || ${#mark_boundary_notifications[@]} -ne 0 ]]; then
+    echo "Invalid failure dismissal." >&2
+    exit 2
+  fi
+  if ! (
+    umask 077
+    mkdir -p "$dismissal_dir" && chmod 700 "$dismissal_dir" || exit 1
+    file="$dismissal_dir/dismissed-$dismiss_account.json"
+    exec {dismiss_lock_fd}>"$dismissal_dir/dismissed-$dismiss_account.lock" || exit 1
+    flock "$dismiss_lock_fd" || exit 1
+    source=/dev/null
+    if [[ -f $file && $(wc -c <"$file") -le 131072 ]]; then source=$file; fi
+    next=$(mktemp "$file.XXXXXX") || exit 1
+    trap 'rm -f -- "$next"' EXIT
+    jq -n --rawfile previous "$source" --arg account "$dismiss_account" --arg key "$dismiss_key" '
+      ((try ($previous | fromjson | objects) catch null) // {}) as $saved |
+      (if $saved.accountId == $account and ($saved.keys | type == "array") then $saved.keys else [] end) |
+      map(select(type == "string" and length <= 172 and . != $key)) + [$key] |
+      {accountId:$account, keys:.[-500:]}
+    ' >"$next" && mv -f -- "$next" "$file"
+  ); then
+    echo "Could not save the failure dismissal." >&2
+    exit 1
+  fi
+  exit 0
+fi
 if [[ -n $mark_notification && ! $mark_notification =~ ^[0-9]+$ ]]; then
   jq -n --arg id "$mark_notification" '{state:"error",message:"Invalid notification thread id.",notificationId:$id}'
   exit 2
@@ -142,31 +175,43 @@ command -v sha256sum >/dev/null 2>&1 || { emit_state error "sha256sum is require
 # Capture the exact credential that gh will use, including its documented
 # environment precedence. Pin every request in this process to that value so an
 # account switch cannot race the cache identity or a long-running refresh.
-if [[ $github_authority_lower == github.com || $github_authority_lower == *.ghe.com ]]; then
+credential_token=""
+if [[ $github_host == github.com ]]; then
   credential_token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
-  token_environment=GH_TOKEN
 else
-  credential_token=${GH_ENTERPRISE_TOKEN:-${GITHUB_ENTERPRISE_TOKEN:-}}
-  token_environment=GH_ENTERPRISE_TOKEN
+  # GH CLI environment tokens apply to host families, not individual hosts.
+  # Do not send an ambient token to a user-selected Enterprise instance.
+  unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 fi
 if [[ -z $credential_token ]]; then
-  credential_token=$(gh auth token -h "$GH_HOST" 2>/dev/null) || {
+  credential_token=$(gh auth token -h "$github_host" 2>/dev/null) || credential_token=""
+fi
+if [[ -z $credential_token ]]; then
+  if [[ $github_host == github.com ]]; then
     emit_state logged-out "Sign in with gh auth login to load GitHub data."
-    exit 0
-  }
-fi
-if [[ -z $credential_token ]]; then
-  emit_state logged-out "Sign in with gh auth login to load GitHub data."
+  else
+    emit_state logged-out "Sign in with gh auth login --hostname $github_host to load GitHub data."
+  fi
   exit 0
 fi
-credential_fingerprint=$(printf '%s\n%s' "$github_url" "$credential_token" | sha256sum | cut -d' ' -f1)
+credential_fingerprint=$(printf '%s' "$credential_token" | sha256sum | cut -d' ' -f1)
 if [[ ! $credential_fingerprint =~ ^[0-9a-f]{64}$ ]]; then
   emit_state error "Could not identify the active GitHub credential."
   exit 1
 fi
 unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
-export "$token_environment=$credential_token"
+if [[ $github_host == github.com || $github_host == *.ghe.com ]]; then
+  export GH_TOKEN="$credential_token"
+else
+  export GH_ENTERPRISE_TOKEN="$credential_token"
+fi
 unset credential_token
+
+# FileView watches the parent directory when the account has no saved file yet.
+# Failure to prepare local state must not prevent the GitHub dashboard loading.
+if [[ -z $mark_notification && -z $mark_all_before && ! -d $dismissal_dir ]]; then
+  (umask 077; mkdir -p "$dismissal_dir") 2>/dev/null || :
+fi
 
 normalized_bool() {
   if bool "$1"; then printf true; else printf false; fi
@@ -179,7 +224,6 @@ refresh_policy_fingerprint() {
     "include_archived_reviews=$(normalized_bool "$include_archived_reviews")" \
     "include_draft_reviews=$(normalized_bool "$include_draft_reviews")" \
     "include_contributions=$(normalized_bool "$include_contributions")" \
-    "github_url=$github_url" \
     "repository_scope=$repository_scope" \
     "action_scan=$action_scan" \
     "action_limit=$action_limit" \
@@ -192,8 +236,8 @@ refresh_policy_fingerprint() {
 # therefore invalidate the cached dashboard before another helper can publish
 # or restore a stale notification snapshot.
 command -v flock >/dev/null 2>&1 || { emit_state error "flock is required for GitHub refresh serialization."; exit 1; }
-cache_dir="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/omarchy-github"
-if ! mkdir -p "$cache_dir" || ! chmod 700 "$cache_dir"; then
+cache_dir="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/omarchy-github$state_suffix"
+if ! (umask 077; mkdir -p "$cache_dir") || ! chmod 700 "$cache_dir"; then
   emit_state error "Could not prepare private GitHub cache storage."
   exit 1
 fi
@@ -475,11 +519,11 @@ if fetch_paginated notifications '/notifications?all=false&participating=false&p
   # Notification subjects use API URLs whose path semantics vary by type.
   # Convert only known types and fall back to the repository for everything
   # else rather than opening an API endpoint or manufacturing a broken URL.
-  jq -s --arg web "$github_url" --arg api "$github_api_url" '[.[][] | select(.unread == true) |
-    ($api + "/repos/") as $api_repos |
-    (if (.repository.html_url // "") != "" then .repository.html_url elif (.repository.full_name // "") != "" then ($web + "/" + .repository.full_name) else ($web + "/notifications") end) as $fallback |
-    (.subject.url // "") as $subject_api |
-    (if ($subject_api | startswith($api_repos)) then $subject_api[($api_repos | length):] else "" end) as $path |
+  jq -s --arg web "$github_url" --arg prefix "$github_api_url/repos/" '[.[][] | select(.unread == true) |
+    (if ((.repository.html_url // "") | startswith($web + "/")) then .repository.html_url
+     elif ((.repository.full_name // "") | test("^[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+$")) then ($web + "/" + .repository.full_name)
+     else $web + "/notifications" end) as $fallback |
+    (.subject.url // "" | if startswith($prefix) then .[($prefix | length):] else "" end) as $path |
     {id:(.id // ""),reason:(.reason // ""),updatedAt:(.updated_at // ""),
      repository:(.repository.full_name // ""),title:(.subject.title // ""),type:(.subject.type // ""),
      url:(if .subject.type == "PullRequest" and ($path|test("^[^/]+/[^/]+/pulls/[0-9]+$")) then ($web + "/" + ($path|sub("/pulls/";"/pull/")))
@@ -518,13 +562,15 @@ printf '[]\n' >"$tmp/mypulls.json"
 printf '0\n' >"$tmp/mypulls-total.json"
 # GraphQL variables are intentionally literal here and supplied with -F.
 # shellcheck disable=SC2016
-if my_pulls=$(gh api graphql -f query='query($search:String!) { search(query:$search,type:ISSUE,first:50) { issueCount nodes { ... on PullRequest { number title url updatedAt isDraft repository { nameWithOwner } commits(last:1) { nodes { commit { statusCheckRollup { state } } } } } } } }' -F search="$my_pr_search" 2>"$tmp/mypulls.err"); then
+if my_pulls=$(gh api graphql -f query='query($search:String!) { search(query:$search,type:ISSUE,first:50) { issueCount nodes { ... on PullRequest { id number title url updatedAt isDraft headRefOid repository { nameWithOwner } commits(last:1) { nodes { commit { statusCheckRollup { state } } } } } } } }' -F search="$my_pr_search" 2>"$tmp/mypulls.err"); then
   # A pull request with no configured workflows reports a null rollup, which is
   # a distinct state from pending and must not be rendered as one.
   printf '%s\n' "$my_pulls" | jq '[.data.search.nodes[] | select(.number != null) |
     {id:((.repository.nameWithOwner // "") + "#" + (.number|tostring)),number,title:(.title // ""),
      repository:(.repository.nameWithOwner // ""),url:(.url // ""),updatedAt:(.updatedAt // ""),
-     draft:(.isDraft // false),checks:(.commits.nodes[0].commit.statusCheckRollup.state // "NONE")}]
+     draft:(.isDraft // false),checks:(.commits.nodes[0].commit.statusCheckRollup.state // "NONE"),
+     dismissalKey:(if ((.id // "") | test("^[A-Za-z0-9_+/=-]{1,128}$")) and ((.headRefOid // "") | test("^[0-9a-f]{40}$"))
+                   then "pr:\(.id):\(.headRefOid)" else "" end)}]
     | sort_by(.updatedAt) | reverse' >"$tmp/mypulls.json" 2>/dev/null || { printf '[]\n' >"$tmp/mypulls.json"; printf '%s\n' 'my-pull-requests: invalid API response' >>"$warnings"; }
   printf '%s\n' "$my_pulls" | jq '.data.search.issueCount // 0' >"$tmp/mypulls-total.json" 2>/dev/null || printf '0\n' >"$tmp/mypulls-total.json"
 else
@@ -539,10 +585,11 @@ while :; do
   # the configured scope, including private repositories reached through an
   # organization. `$cursor` belongs to GraphQL; only validated values expand.
   # shellcheck disable=SC2016
-  if ! page=$(gh api graphql -f query='query($cursor:String) { viewer { login repositories(first:100,after:$cursor,ownerAffiliations:'"$repository_affiliations"',affiliations:'"$repository_affiliations"',orderBy:{field:UPDATED_AT,direction:DESC}) { nodes { name nameWithOwner url isArchived isFork stargazerCount updatedAt issues(states:OPEN){totalCount} pullRequests(states:OPEN){totalCount} } pageInfo { hasNextPage endCursor } } } rateLimit { remaining resetAt cost } }' -F cursor="$cursor" 2>"$tmp/graphql.err"); then api_error repositories "$tmp/graphql.err"; graphql_ok=false; break; fi
+  if ! page=$(gh api graphql -f query='query($cursor:String) { viewer { login databaseId repositories(first:100,after:$cursor,ownerAffiliations:'"$repository_affiliations"',affiliations:'"$repository_affiliations"',orderBy:{field:UPDATED_AT,direction:DESC}) { nodes { name nameWithOwner url isArchived isFork stargazerCount updatedAt issues(states:OPEN){totalCount} pullRequests(states:OPEN){totalCount} defaultBranchRef { name target { oid } } } pageInfo { hasNextPage endCursor } } } rateLimit { remaining resetAt cost } }' -F cursor="$cursor" 2>"$tmp/graphql.err"); then api_error repositories "$tmp/graphql.err"; graphql_ok=false; break; fi
   printf '%s\n' "$page" >"$tmp/page.json"
   login=$(jq -r '.data.viewer.login // ""' "$tmp/page.json")
-  jq '[.data.viewer.repositories.nodes[] | {name,nameWithOwner,url,archived:.isArchived,fork:.isFork,stars:.stargazerCount,issues:.issues.totalCount,prs:.pullRequests.totalCount,updatedAt,activeActions:0}]' "$tmp/page.json" >"$tmp/page.repos"
+  account_id=$(jq -r '(.data.viewer.databaseId // "") | tostring' "$tmp/page.json")
+  jq '[.data.viewer.repositories.nodes[] | {name,nameWithOwner,url,archived:.isArchived,fork:.isFork,stars:.stargazerCount,issues:.issues.totalCount,prs:.pullRequests.totalCount,updatedAt,activeActions:0,defaultBranch:(.defaultBranchRef.name // ""),latestCommit:(.defaultBranchRef.target.oid // "")}]' "$tmp/page.json" >"$tmp/page.repos"
   jq -s '.[0]+.[1]' "$tmp/repos.json" "$tmp/page.repos" >"$tmp/repos.next" && mv "$tmp/repos.next" "$tmp/repos.json"
   jq '.data.rateLimit // null' "$tmp/page.json" >"$tmp/rate.json"
   [[ $(jq -r '.data.viewer.repositories.pageInfo.hasNextPage // false' "$tmp/page.json") == true ]] || break
@@ -558,7 +605,7 @@ jq --argjson archived "$archived_filter" --argjson forks "$fork_filter" '[.[]|se
 # cannot hide a queued run behind 100 completed runs. Completed runs are
 # server-bounded by the configured date window and paginated, which keeps the
 # request count proportional to relevant history rather than all-time history.
-printf '[]\n' >"$tmp/actions.json"; printf '[]\n' >"$tmp/failed.json"
+printf '[]\n' >"$tmp/actions.json"; printf '{"runs":[],"hidden":0}\n' >"$tmp/failed.json"
 if [[ $action_scan != off && $(jq 'length' "$tmp/repos.json") -gt 0 ]]; then
   if [[ $action_scan == recent ]]; then jq -r --argjson limit "$action_limit" 'sort_by(.updatedAt)|reverse|.[:$limit]|.[].nameWithOwner' "$tmp/repos.json" >"$tmp/scan-repos"; else jq -r '.[].nameWithOwner' "$tmp/repos.json" >"$tmp/scan-repos"; fi
   cutoff_epoch=$(date -u -d "-$failed_days days" +%s)
@@ -572,7 +619,19 @@ if [[ $action_scan != off && $(jq 'length' "$tmp/repos.json") -gt 0 ]]; then
     done
     if ! gh api --paginate -H 'Accept: application/vnd.github+json' "/repos/$repo/actions/runs?status=completed&created=%3E%3D$cutoff_date&per_page=100" >"$prefix.completed.pages" 2>>"$prefix.err"; then failed=true; fi
     jq -s --arg repo "$repo" '[.[]|.workflow_runs[]?|select(.status=="in_progress" or .status=="queued" or .status=="waiting" or .status=="requested" or .status=="pending")|{id,repository:$repo,name:(.name // .display_title // "Workflow"),title:(.display_title // ""),status:(.status // ""),conclusion:(.conclusion // ""),event:(.event // ""),branch:(.head_branch // ""),url:(.html_url // ""),createdAt:(.created_at // ""),updatedAt:(.updated_at // "")}]|unique_by(.id)' "$prefix.active.pages" >"$prefix.active.json" 2>/dev/null || printf '[]\n' >"$prefix.active.json"
-    jq -s --arg repo "$repo" '[.[]|.workflow_runs[]?|select(.status=="completed")|{id,repository:$repo,name:(.name // .display_title // "Workflow"),title:(.display_title // ""),status:(.status // ""),conclusion:(.conclusion // ""),event:(.event // ""),branch:(.head_branch // ""),url:(.html_url // ""),createdAt:(.created_at // ""),updatedAt:(.updated_at // "")}]|unique_by(.id)' "$prefix.completed.pages" >"$prefix.completed.json" 2>/dev/null || printf '[]\n' >"$prefix.completed.json"
+    jq -s --arg repo "$repo" '
+      def comparison_key:
+        if ([.workflow_id, .head_repository.id, .run_number] | all(type == "number" and . > 0 and . == floor)) and
+           ([.head_branch, .event] | all(type == "string" and length > 0))
+        then [$repo, .workflow_id, .head_repository.id, .head_branch, .event] | @json
+        else null end;
+      [.[] | .workflow_runs[]? | select(.status == "completed") |
+        {id,repository:$repo,name:(.name // .display_title // "Workflow"),title:(.display_title // ""),
+         status:.status,conclusion:(.conclusion // ""),event:(.event // ""),branch:(.head_branch // ""),
+         url:(.html_url // ""),createdAt:(.created_at // ""),updatedAt:(.updated_at // ""),
+         comparisonKey:comparison_key,runNumber:.run_number,runAttempt:(.run_attempt // 0)}]
+      | group_by(.id) | map(max_by([.runAttempt, .updatedAt]))
+    ' "$prefix.completed.pages" >"$prefix.completed.json" 2>/dev/null || printf '[]\n' >"$prefix.completed.json"
     if [[ $failed == true ]]; then api_error "actions $repo" "$prefix.err"; fi
   }
   export tmp warnings cutoff_date; export -f scan_one api_error error_detail
@@ -580,67 +639,93 @@ if [[ $action_scan != off && $(jq 'length' "$tmp/repos.json") -gt 0 ]]; then
   # shellcheck disable=SC2016
   xargs -r -P "$concurrency" -I{} bash -c 'scan_one "$1"' _ {} <"$tmp/scan-repos"
   jq -s 'add // []|unique_by(.id)|sort_by(.createdAt)|reverse' "$tmp"/action-*.active.json >"$tmp/actions.json" 2>/dev/null || printf '[]\n' >"$tmp/actions.json"
-  jq -s --argjson cutoff "$cutoff_epoch" --argjson limit "$failed_limit" 'add // []|[.[]|select((.conclusion=="failure" or .conclusion=="timed_out" or .conclusion=="action_required" or .conclusion=="startup_failure") and ((.createdAt|fromdateiso8601) >= $cutoff))]|unique_by(.id)|sort_by(.updatedAt)|reverse|.[:$limit]' "$tmp"/action-*.completed.json >"$tmp/failed.json" 2>/dev/null || printf '[]\n' >"$tmp/failed.json"
+  # Completed pages already include successes. Compare run numbers, not update
+  # times: retrying an older run does not put it after a newer failed run.
+  jq -s --argjson cutoff "$cutoff_epoch" --argjson limit "$failed_limit" '
+    (add // []) as $runs |
+    (reduce ($runs[] | select(.conclusion == "success" and .comparisonKey != null)) as $run
+      ({}; .[$run.comparisonKey] |= ([. // 0, $run.runNumber] | max))) as $successes |
+    [$runs[] | select((.conclusion == "failure" or .conclusion == "timed_out" or
+                     .conclusion == "action_required" or .conclusion == "startup_failure") and
+                     ((.createdAt | fromdateiso8601) >= $cutoff))] as $failures |
+    [$failures[] | select(.comparisonKey == null or ($successes[.comparisonKey] // 0) <= .runNumber) |
+      .dismissalKey = (if ([.id, .runAttempt] | all(type == "number" and . > 0 and . == floor))
+                       then "run:\(.id):\(.runAttempt)" else "" end) |
+      del(.comparisonKey, .runNumber, .runAttempt)] as $unresolved |
+    {runs:($unresolved | sort_by(.updatedAt) | reverse | .[:$limit]),
+     hidden:(($failures | length) - ($unresolved | length))}
+  ' "$tmp"/action-*.completed.json >"$tmp/failed.json" 2>/dev/null || printf '{"runs":[],"hidden":0}\n' >"$tmp/failed.json"
   jq --slurpfile actions "$tmp/actions.json" 'map(. as $repo|.activeActions=([$actions[0][]|select(.repository==$repo.nameWithOwner)]|length))' "$tmp/repos.json" >"$tmp/repos.next" && mv "$tmp/repos.next" "$tmp/repos.json"
 fi
 
-# The profile page and GraphQL contribution calendar can disagree because the
-# profile may include contribution sources that GraphQL does not expose. Read
-# the same public graph fragment as the profile so its total, days, and levels
-# stay identical. GraphQL remains a fallback if that fragment is unavailable
-# or GitHub changes its markup.
+# The signed-in GraphQL calendar buckets days in the account's timezone, which
+# is what the profile page shows its owner. The public profile fragment is
+# rendered in UTC for anonymous requests, so evening work lands on the next
+# day for anyone west of Greenwich. Use GraphQL first and read the fragment
+# only when GraphQL is unavailable or returns something unexpected.
 printf '{"total":0,"days":[]}' >"$tmp/contributions.json"
 if bool "$include_contributions"; then
-  profile_contributions_ok=false
-  if command -v curl >/dev/null 2>&1 && [[ ${login:-} =~ ^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$ ]]; then
-    if curl --fail --silent --show-error --location --max-redirs 3 --connect-timeout 5 --max-time 20 \
-      --proto '=http,https' --proto-redir '=http,https' -H 'Accept: text/html' -H 'Accept-Language: en-US' \
-      "$github_url/users/$login/contributions" >"$tmp/contributions.html" 2>"$tmp/contributions-profile.err" &&
-      jq -Rse '
-        [scan("(<td[^>]*>)[[:space:]]*</td>[[:space:]]*<tool-tip[^>]*>(No contributions|[0-9,]+ contributions?)[^<]*</tool-tip>") as [$cell,$label]
-          | ($cell | capture("data-date=\\\"(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})\\\"").date) as $date
-          | ($cell | capture("data-level=\\\"(?<level>[0-4])\\\"").level | tonumber) as $level
-          | {date:$date,
-             count:(if $label == "No contributions" then 0 else ($label | capture("(?<count>[0-9,]+)").count | gsub(","; "") | tonumber) end),
-             level:$level}]
-        | sort_by(.date)
-        | {total:(map(.count) | add // 0),days:.}
-        | select((.days | length) >= 350 and (.days | length) <= 371)
-        | select((.days | map(.date) | unique | length) == (.days | length))
-      ' "$tmp/contributions.html" >"$tmp/contributions.next" 2>/dev/null; then
-      mv "$tmp/contributions.next" "$tmp/contributions.json"
-      profile_contributions_ok=true
-    fi
-  fi
-
-  if [[ $profile_contributions_ok == false ]]; then
-    if ! contributions=$(gh api graphql -f query='query { viewer { contributionsCollection { contributionCalendar { totalContributions weeks { contributionDays { date contributionCount contributionLevel } } } } } rateLimit { remaining resetAt cost } }' 2>"$tmp/contributions.err"); then
-      api_error contributions "$tmp/contributions.err"
+  contributions_ok=false
+  graphql_contributions_failure=""
+  if ! contributions=$(gh api graphql -f query='query { viewer { contributionsCollection { contributionCalendar { totalContributions weeks { contributionDays { date contributionCount contributionLevel } } } } } rateLimit { remaining resetAt cost } }' 2>"$tmp/contributions.stderr"); then
+    graphql_contributions_failure=request
+  else
+    if ! printf '%s' "$contributions" | jq -e '
+      def whole_nonnegative: type == "number" and . >= 0 and . == floor;
+      .data.viewer.contributionsCollection.contributionCalendar as $calendar
+      | select(($calendar | type) == "object")
+      | select($calendar.totalContributions | whole_nonnegative)
+      | select(($calendar.weeks | type) == "array")
+      | select(all($calendar.weeks[];
+          ((.contributionDays | type) == "array") and
+          all(.contributionDays[];
+            ((.date | type) == "string") and
+            (.contributionCount | whole_nonnegative) and
+            (.contributionLevel as $level
+              | ["NONE", "FIRST_QUARTILE", "SECOND_QUARTILE", "THIRD_QUARTILE", "FOURTH_QUARTILE"]
+              | index($level) != null))))
+      | {total:$calendar.totalContributions, days:[$calendar.weeks[].contributionDays[] | {date:.date, count:.contributionCount, level:({"NONE":0,"FIRST_QUARTILE":1,"SECOND_QUARTILE":2,"THIRD_QUARTILE":3,"FOURTH_QUARTILE":4}[.contributionLevel])}]}
+      | select((.days | length) > 0)
+    ' >"$tmp/contributions.next" 2>/dev/null; then
+      graphql_contributions_failure=invalid
     else
+      mv "$tmp/contributions.next" "$tmp/contributions.json"
+      contributions_ok=true
       if printf '%s' "$contributions" | jq -e '.data.rateLimit | select(type == "object" and (.remaining | type) == "number" and (.resetAt | type) == "string" and (.cost | type) == "number")' >"$tmp/rate.next" 2>/dev/null; then
         mv "$tmp/rate.next" "$tmp/rate.json"
       fi
-      if ! printf '%s' "$contributions" | jq -e '
-        def whole_nonnegative: type == "number" and . >= 0 and . == floor;
-        .data.viewer.contributionsCollection.contributionCalendar as $calendar
-        | select(($calendar | type) == "object")
-        | select($calendar.totalContributions | whole_nonnegative)
-        | select(($calendar.weeks | type) == "array")
-        | select(all($calendar.weeks[];
-            ((.contributionDays | type) == "array") and
-            all(.contributionDays[];
-              ((.date | type) == "string") and
-              (.contributionCount | whole_nonnegative) and
-              (.contributionLevel as $level
-                | ["NONE", "FIRST_QUARTILE", "SECOND_QUARTILE", "THIRD_QUARTILE", "FOURTH_QUARTILE"]
-                | index($level) != null))))
-        | {total:$calendar.totalContributions, days:[$calendar.weeks[].contributionDays[] | {date:.date, count:.contributionCount, level:({"NONE":0,"FIRST_QUARTILE":1,"SECOND_QUARTILE":2,"THIRD_QUARTILE":3,"FOURTH_QUARTILE":4}[.contributionLevel])}]}
-        | select((.total | whole_nonnegative) and ((.days | type) == "array") and all(.days[]; ((.date | type) == "string") and (.count | whole_nonnegative) and ((.level | type) == "number") and .level >= 0 and .level <= 4))
-      ' >"$tmp/contributions.next" 2>/dev/null; then
-        printf '{"total":0,"days":[]}' >"$tmp/contributions.json"
-        printf '%s\n' 'contributions: invalid API response' >>"$warnings"
-      else
+    fi
+  fi
+
+  if [[ $contributions_ok == false ]]; then
+    if command -v curl >/dev/null 2>&1 && [[ ${login:-} =~ ^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$ ]]; then
+      if curl --fail --silent --show-error --location --max-redirs 3 --connect-timeout 5 --max-time 20 \
+        --proto '=https' --proto-redir '=https' -H 'Accept: text/html' -H 'Accept-Language: en-US' \
+        "$github_url/users/$login/contributions" >"$tmp/contributions.html" 2>"$tmp/contributions-profile.err" &&
+        jq -Rse '
+          [scan("(<td[^>]*>)[[:space:]]*</td>[[:space:]]*<tool-tip[^>]*>(No contributions|[0-9,]+ contributions?)[^<]*</tool-tip>") as [$cell,$label]
+            | ($cell | capture("data-date=\\\"(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})\\\"").date) as $date
+            | ($cell | capture("data-level=\\\"(?<level>[0-4])\\\"").level | tonumber) as $level
+            | {date:$date,
+               count:(if $label == "No contributions" then 0 else ($label | capture("(?<count>[0-9,]+)").count | gsub(","; "") | tonumber) end),
+               level:$level}]
+          | sort_by(.date)
+          | {total:(map(.count) | add // 0),days:.}
+          | select((.days | length) >= 350 and (.days | length) <= 371)
+          | select((.days | map(.date) | unique | length) == (.days | length))
+        ' "$tmp/contributions.html" >"$tmp/contributions.next" 2>/dev/null; then
         mv "$tmp/contributions.next" "$tmp/contributions.json"
+        contributions_ok=true
+      fi
+    fi
+    if [[ $contributions_ok == false ]]; then
+      if [[ $graphql_contributions_failure == request ]]; then
+        # Only an unrecovered failure contributes to dashboard-wide error
+        # classification, which reads the helper's *.err files.
+        mv "$tmp/contributions.stderr" "$tmp/contributions.err"
+        api_error contributions "$tmp/contributions.err"
+      else
+        printf '%s\n' 'contributions: invalid API response' >>"$warnings"
       fi
     fi
   fi
@@ -667,7 +752,7 @@ elif [[ $graphql_rate_exhausted == true ]] ||
 fi
 
 payload="$tmp/payload.json"
-jq -n --arg state "$state" --arg message "$message" --arg login "${login:-}" --arg scope "$repository_scope" --slurpfile notifications "$tmp/notifications.json" --slurpfile reviews "$tmp/reviews.json" --slurpfile issues "$tmp/issues.json" --slurpfile mypulls "$tmp/mypulls.json" --slurpfile mypullstotal "$tmp/mypulls-total.json" --slurpfile actions "$tmp/actions.json" --slurpfile failed "$tmp/failed.json" --slurpfile repositories "$tmp/repos.json" --slurpfile contributions "$tmp/contributions.json" --argjson warnings "$warnings_json" --slurpfile rate "$tmp/rate.json" '{schemaVersion:1,state:$state,message:$message,login:$login,repositoryScope:$scope,fetchedAt:(now|todateiso8601),notifications:$notifications[0],reviewRequests:$reviews[0],assignedIssues:$issues[0],myPullRequests:$mypulls[0],myPullRequestsTotal:$mypullstotal[0],actions:$actions[0],failedActions:$failed[0],repositories:$repositories[0],contributions:$contributions[0],warnings:$warnings,rateLimit:$rate[0]}' >"$payload"
+jq -n --arg state "$state" --arg message "$message" --arg login "${login:-}" --arg account "${account_id:-}" --arg scope "$repository_scope" --slurpfile notifications "$tmp/notifications.json" --slurpfile reviews "$tmp/reviews.json" --slurpfile issues "$tmp/issues.json" --slurpfile mypulls "$tmp/mypulls.json" --slurpfile mypullstotal "$tmp/mypulls-total.json" --slurpfile actions "$tmp/actions.json" --slurpfile failed "$tmp/failed.json" --slurpfile repositories "$tmp/repos.json" --slurpfile contributions "$tmp/contributions.json" --argjson warnings "$warnings_json" --slurpfile rate "$tmp/rate.json" '{schemaVersion:1,state:$state,message:$message,login:$login,accountId:$account,repositoryScope:$scope,fetchedAt:(now|todateiso8601),notifications:$notifications[0],reviewRequests:$reviews[0],assignedIssues:$issues[0],myPullRequests:$mypulls[0],myPullRequestsTotal:$mypullstotal[0],actions:$actions[0],failedActions:$failed[0].runs,hiddenFailedActionsCount:$failed[0].hidden,repositories:$repositories[0],contributions:$contributions[0],warnings:$warnings,rateLimit:$rate[0]}' >"$payload"
 
 if [[ $state == invalid-credentials ]]; then
   rm -f "$cache_file"

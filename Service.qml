@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "GitHubHost.js" as GitHubHost
 
 // GitHub dashboard data service. The helper owns API pagination and aggregation;
 // this item schedules it and exposes one stable, defensive model to the panel.
@@ -13,6 +14,7 @@ Item {
     property string state: "loading"
     property string message: "Loading GitHub…"
     property string login: ""
+    property string accountId: ""
     property string fetchedRepositoryScope: "owned"
     property string fetchedAt: ""
     property var notifications: []
@@ -23,6 +25,11 @@ Item {
     property int myPullRequestsTotal: 0
     property var actions: []
     property var failedActions: []
+    property int hiddenFailedActionsCount: 0
+    readonly property var visibleFailedActions: failedActions.filter(function(item) { return !root.isFailureDismissed(item.dismissalKey); })
+    readonly property int manuallyDismissedRunCount: failedActions.length - visibleFailedActions.length
+    readonly property bool dismissalBusy: failureDismissals.saving
+    readonly property string dismissalStatus: failureDismissals.status
     property var repositories: []
     property var warnings: []
     property var rateLimit: null
@@ -30,6 +37,23 @@ Item {
     // by the helper into 5 levels (0..4) so the panel never re-counts.
     property var contributions: ({total: 0, days: []})
     property bool settingsReady: false
+    property int hostGeneration: 0
+    readonly property string githubUrl: GitHubHost.normalize(setting("githubUrl", GitHubHost.defaultUrl))
+    onGithubUrlChanged: {
+        if (!settingsReady) return;
+        // Never carry an inbox, dismissal, or queued mutation to another
+        // host. Results from processes already in flight are ignored.
+        hostGeneration++;
+        markQueue = [];
+        hiddenNotifications = {};
+        pendingNotificationReconciliationIds = [];
+        markingNotificationId = "";
+        markingAllNotifications = false;
+        markingAllNotificationIds = [];
+        notificationActionStatus = "";
+        apply('{"state":"loading","message":"Loading GitHub…"}');
+        Qt.callLater(root.automaticRefresh);
+    }
     readonly property bool includeContributions: boolSetting("includeContributions", true)
     onIncludeContributionsChanged: {
         if (settingsReady && includeContributions)
@@ -68,16 +92,25 @@ Item {
     // set. A caller added later inherits the guard instead of having to know.
     readonly property bool marking: markProcess.running
     readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", 900, 60, 3600)
-    readonly property string githubUrl: normalizedGitHubUrl(setting("githubUrl", "https://github.com"))
+    readonly property bool includeArchived: boolSetting("includeArchived", false)
+    readonly property bool includeForks: boolSetting("includeForks", false)
+    readonly property string repositoryPolicy: [repositoryMode(), includeArchived, includeForks].join(":")
+    onRepositoryPolicyChanged: {
+        // The helper invalidates a cache from a different policy. Coalesce a
+        // settings update's binding changes before starting the refresh.
+        if (settingsReady)
+            Qt.callLater(root.automaticRefresh);
+    }
     readonly property int unreadCount: notifications.length
     readonly property int actionCount: actions.length
     // A broken check on your own pull request is the kind of thing the bar icon
     // exists to surface, so it counts toward the alarming state. Drafts are
     // excluded: a red check on work you have not offered up yet is expected,
     // and it would leave the icon permanently lit.
-    readonly property int failingPullRequestCount: myPullRequests.filter(function(item) {
-        return !item.draft && root.isBrokenCheck(item.checks);
-    }).length
+    readonly property var failingPullRequests: myPullRequests.filter(function(item) {
+        return !item.draft && root.isBrokenCheck(item.checks) && !root.isFailureDismissed(item.dismissalKey);
+    })
+    readonly property int failingPullRequestCount: failingPullRequests.length
     readonly property bool iconAlwaysUnlit: boolSetting("iconAlwaysUnlit", false)
     // An unrecognised value falls back to the web app window rather than the
     // browser, so a stale entry cannot silently revert the default behaviour.
@@ -90,6 +123,17 @@ Item {
         var value = String(checks || "");
         return value === "FAILURE" || value === "ERROR";
     }
+
+    FailureDismissals {
+        id: failureDismissals
+        accountId: root.accountId
+        githubUrl: root.githubUrl
+        helperPath: root.helperPath()
+    }
+
+    function isFailureDismissed(key) { return failureDismissals.contains(key); }
+    function canDismissFailure(key) { return failureDismissals.canDismiss(key); }
+    function dismissFailure(key) { return failureDismissals.dismiss(key); }
 
     function isRunningCheck(checks) {
         var value = String(checks || "");
@@ -118,11 +162,6 @@ Item {
         return text === "true" || text === "yes" || text === "on" || text === "1";
     }
 
-    function normalizedGitHubUrl(value) {
-        var text = String(value || "").trim().replace(/\/+$/, "");
-        return text === "" ? "https://github.com" : text;
-    }
-
     // Matched against the known options rather than by substring, so an option
     // added later falls back to the narrower scope instead of silently widening
     // it. `fetchedRepositoryScope` reports what the last payload contained.
@@ -145,8 +184,12 @@ Item {
         return decodeURIComponent(Qt.resolvedUrl("omarchy-github-fetch").toString().replace(/^file:\/\//, ""));
     }
 
+    function helperCommand() {
+        return githubUrl === GitHubHost.defaultUrl ? [helperPath()] : [helperPath(), "--github-url", githubUrl];
+    }
+
     function command(automatic) {
-        var argv = [helperPath(), "--github-url", githubUrl, "--include-archived", boolSetting("includeArchived", false) ? "true" : "false", "--include-forks", boolSetting("includeForks", false) ? "true" : "false", "--repository-scope", repositoryMode(), "--include-archived-reviews", boolSetting("includeArchivedReviewRequests", false) ? "true" : "false", "--include-draft-reviews", boolSetting("includeDraftReviewRequests", false) ? "true" : "false", "--include-contributions", includeContributions ? "true" : "false", "--action-scan", actionMode(), "--action-repo-limit", String(intSetting("actionScanRepoLimit", 15, 5, 200)), "--concurrency", String(intSetting("actionScanConcurrency", 6, 1, 12)), "--failed-days", String(intSetting("failedActionDays", 7, 1, 30)), "--failed-limit", String(intSetting("failedActionLimit", 20, 1, 100))];
+        var argv = helperCommand().concat(["--include-archived", includeArchived ? "true" : "false", "--include-forks", includeForks ? "true" : "false", "--repository-scope", repositoryMode(), "--include-archived-reviews", boolSetting("includeArchivedReviewRequests", false) ? "true" : "false", "--include-draft-reviews", boolSetting("includeDraftReviewRequests", false) ? "true" : "false", "--include-contributions", includeContributions ? "true" : "false", "--action-scan", actionMode(), "--action-repo-limit", String(intSetting("actionScanRepoLimit", 15, 5, 200)), "--concurrency", String(intSetting("actionScanConcurrency", 6, 1, 12)), "--failed-days", String(intSetting("failedActionDays", 7, 1, 30)), "--failed-limit", String(intSetting("failedActionLimit", 20, 1, 100))]);
         if (automatic)
             argv = argv.concat(["--automatic", "--refresh-interval", String(refreshIntervalSec)]);
         return argv;
@@ -297,7 +340,8 @@ Item {
         notificationActionStatus = "Marking notification read…";
         _markStdout = "";
         _markStderr = "";
-        markProcess.command = [helperPath(), "--github-url", githubUrl, "--mark-notification-read", value];
+        markProcess.command = helperCommand().concat(["--mark-notification-read", value]);
+        markProcess.generation = hostGeneration;
         markProcess.running = true;
         return true;
     }
@@ -313,6 +357,12 @@ Item {
     function startRefresh(automatic) {
         if (!settingsReady)
             return ;
+        if (githubUrl === "") {
+            loading = false;
+            state = "error";
+            message = "GitHub URL must be an HTTPS origin without a port or path.";
+            return;
+        }
         if (fetchProcess.running || markProcess.running || markQueue.length > 0) {
             if (!refreshQueued)
                 refreshQueuedAutomatic = automatic;
@@ -328,6 +378,7 @@ Item {
         _stdout = "";
         _stderr = "";
         fetchProcess.command = command(automatic);
+        fetchProcess.generation = hostGeneration;
         fetchProcess.running = true;
     }
 
@@ -347,7 +398,13 @@ Item {
             state = incomingState;
             message = String(data.message || "");
             if (!preserveReadyDashboard) {
+                var previousAccount = accountId;
                 login = String(data.login || "");
+                accountId = String(data.accountId || "");
+                // Also pick up a file first created by another panel since
+                // this one tried to watch the previously missing directory.
+                if (previousAccount === accountId)
+                    failureDismissals.reload();
                 fetchedRepositoryScope = String(data.repositoryScope || "owned");
                 fetchedAt = String(data.fetchedAt || "");
                 notifications = visibleNotifications(data.notifications);
@@ -358,6 +415,7 @@ Item {
                 myPullRequestsTotal = Number(data.myPullRequestsTotal) || myPullRequests.length;
                 actions = Array.isArray(data.actions) ? data.actions : [];
                 failedActions = Array.isArray(data.failedActions) ? data.failedActions : [];
+                hiddenFailedActionsCount = Number.isInteger(data.hiddenFailedActionsCount) && data.hiddenFailedActionsCount > 0 ? data.hiddenFailedActionsCount : 0;
                 repositories = Array.isArray(data.repositories) ? data.repositories : [];
                 contributions = data.contributions && Array.isArray(data.contributions.days) ? data.contributions : {total: 0, days: []};
                 warnings = Array.isArray(data.warnings) ? data.warnings : [];
@@ -372,7 +430,7 @@ Item {
 
     function markNotificationRead(id) {
         var value = String(id || "");
-        if (value === "")
+        if (value === "" || githubUrl === "" || (hostGeneration > 0 && state === "loading"))
             return ;
 
         // Drop the row before GitHub round-trips. Opening a thread while a
@@ -457,10 +515,11 @@ Item {
         notificationActionStatus = "Marking all notifications read…";
         _markStdout = "";
         _markStderr = "";
-        var commandLine = [helperPath(), "--github-url", githubUrl, "--mark-all-read-before", String(snapshot.boundary || "")];
+        var commandLine = helperCommand().concat(["--mark-all-read-before", String(snapshot.boundary || "")]);
         for (var i = 0; i < snapshot.boundaryIds.length; i++)
             commandLine.push("--mark-boundary-notification", String(snapshot.boundaryIds[i]));
         markProcess.command = commandLine;
+        markProcess.generation = hostGeneration;
         markProcess.running = true;
     }
 
@@ -483,6 +542,7 @@ Item {
 
     Process {
         id: fetchProcess
+        property int generation: 0
 
         running: false
         command: []
@@ -490,11 +550,13 @@ Item {
             root.loading = false;
             var stdout = String(output.text || root._stdout || "");
             var stderr = String(errors.text || root._stderr || "").trim();
-            if (stdout.trim() !== "") {
-                root.apply(stdout);
-            } else {
-                root.state = "error";
-                root.message = stderr !== "" ? stderr : "GitHub data refresh failed.";
+            if (generation === root.hostGeneration) {
+                if (stdout.trim() !== "") {
+                    root.apply(stdout);
+                } else {
+                    root.state = "error";
+                    root.message = stderr !== "" ? stderr : "GitHub data refresh failed.";
+                }
             }
             if (root.startQueuedMark())
                 return ;
@@ -525,10 +587,16 @@ Item {
 
     Process {
         id: markProcess
+        property int generation: 0
 
         running: false
         command: []
         onExited: function(exitCode) {
+            if (generation !== root.hostGeneration) {
+                root.refreshQueued = false;
+                Qt.callLater(root.automaticRefresh);
+                return;
+            }
             var response = null;
             try {
                 response = JSON.parse(String(markOutput.text || root._markStdout || ""));

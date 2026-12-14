@@ -16,8 +16,8 @@ The dashboard is ordered by urgency so the most actionable work appears first:
 - **My pull requests** — track the pull requests you opened and the state of their checks
 - **Assigned issues** — keep track of open issues assigned to you
 - **Active GitHub Actions** — monitor queued, pending, requested, waiting, and running workflows
-- **Recent workflow failures** — jump directly to failed, timed-out, or action-required runs
-- **Repositories** — browse the repositories you own, and optionally those you reach through an organization, with open issue, open PR, star, and active workflow counts
+- **Recent workflow failures** — jump directly to failed, timed-out, or action-required runs. A later success in the same workflow, source branch (including forks), and trigger hides older failures without extra API requests.
+- **Repositories** — browse the repositories you own, and optionally those you reach through an organization, with activity counts and shortcuts to pull requests, the default branch, and its latest commit.
 
 Repository search, metric filters, and sorting make even large GitHub accounts manageable. Filter to repositories with issues, PRs, stars, or active Actions, then sort by the metric that matters.
 
@@ -43,6 +43,7 @@ Repository search, metric filters, and sorting make even large GitHub accounts m
 - `flock` from util-linux; Omarchy includes it by default
 - `sha256sum` from GNU coreutils; Omarchy includes it by default
 - [`curl`](https://curl.se/); Omarchy includes it by default
+- `wl-copy` (from `wl-clipboard`) for **Ask agent**; Omarchy includes it by default
 - A Nerd Font; Omarchy includes one by default
 
 Authenticate GitHub CLI before installing:
@@ -50,12 +51,6 @@ Authenticate GitHub CLI before installing:
 ```bash
 gh auth login
 gh auth status
-```
-
-For GitHub Enterprise, authenticate against your instance instead:
-
-```bash
-gh auth login --hostname github.example.com
 ```
 
 The `notifications` scope is required to read notifications and mark threads read. The `repo` scope may be required for private repositories, review requests, assigned issues, and Actions:
@@ -108,16 +103,21 @@ omarchy plugin remove robzolkos.github
 
 | Input | Action |
 | --- | --- |
+| Hover Octocat | Preview unread notifications, failing PR checks, and unresolved workflow failures from the last dashboard snapshot |
 | Left click Octocat | Open or close the dashboard |
 | Right or middle click Octocat | Refresh |
 | Click a row | Open it on GitHub; notification rows are also marked read |
 | Gear button in the panel header | Open the settings page |
+| **Ask agent** next to the gear | Write a private attention report and copy a prompt for your agent |
+| Branch, pull request, and commit buttons on a repository | Open that view on GitHub |
 | Check button on a notification | Mark the thread read immediately, then confirm with GitHub |
 | **Mark all read** in the notifications footer | Arm the bulk mark-as-read |
 | **Confirm?** on the armed button | Mark every notification on screen read |
 | `j` / `k` or arrow keys | Move through visible rows |
 | `Enter` / `Space` | Open the highlighted row |
 | `m` | Mark the highlighted notification read |
+| Check button on a failed run or red PR check, or `d` on the highlighted row | Dismiss that failure locally |
+| `b` / `p` / `c` | Open the highlighted repository's default branch, pull requests, or latest commit |
 | `/` | Focus repository search |
 | `r` | Refresh |
 | `Escape` in search | Clear search and return to row navigation |
@@ -127,7 +127,15 @@ Rows open through `omarchy-launch-webapp` by default, so GitHub gets a dedicated
 
 Activity sections show five items initially and expand to a bounded list of 25. **Open in GitHub** takes you to the corresponding complete GitHub view where one is available.
 
+Failure dismissals survive a restart and are private to the signed-in GitHub account on this machine. A new failed run attempt or a new PR head commit can alert again. Dismissing a PR's red check keeps the PR link visible and does not change anything on GitHub.
+
 The notifications footer also carries **Mark all read**. The first click captures the displayed notification snapshot and changes the label to **Confirm?**; only the second click sends the request. The confirmation lapses after a few seconds, when the panel closes, when a refresh changes the notification list, and whenever another mark is running. Notifications before the newest displayed second are handled in bulk, while displayed threads from that boundary second are marked by ID so same-second arrivals stay unread. The dashboard refreshes from GitHub after every attempt; large inboxes processed asynchronously may briefly retain threads that are already on their way out.
+
+### Ask agent
+
+Click the robot next to the gear to write a private report in your Wayland session’s runtime directory and copy a short prompt pointing to it. Paste that prompt into the coding agent of your choice. The widget doesn’t launch an agent, upload the report, or change anything on GitHub.
+
+The report includes up to 20 items per group from the current dashboard: unread notifications, your PRs with failing checks, and unresolved workflow failures. GitHub text is bounded, stripped of control and bidirectional formatting characters, and labeled as untrusted data in a fenced JSON block. The prompt asks the agent to summarize and suggest next steps without following links or taking action. Comments and logs are not fetched, and no extra GitHub requests are made.
 
 ## Repository dashboard
 
@@ -167,6 +175,15 @@ Configure the widget through Omarchy's bar widget settings. Existing installatio
 | Maximum failed Actions | 20 |
 | Keep the bar icon unlit | Off |
 
+To try a GitHub Enterprise instance, set **GitHub URL** to its HTTPS origin, without a port or path, and sign in to that exact hostname through `gh`:
+
+```bash
+gh auth login --hostname github.example.com
+omarchy bar set robzolkos.github githubUrl "https://github.example.com"
+```
+
+Non-default hosts use the login stored for that host rather than ambient token variables. Each host has separate dashboard cache and local dismissal state.
+
 **Repository scope** controls both the repository dashboard and the candidate repositories for Actions scanning. **Owned and organizations** is opt-in. With the default **Recent repositories** scan, Actions requests remain capped to the 15 most recently updated repositories in that wider scope.
 
 **All repositories** is also opt-in and starts six paginated Actions request streams per repository on every refresh. Combining it with **Owned and organizations** can consume substantial GitHub API capacity in large organizations. Use **Recent repositories** or **Off** for a bounded scan, and increase the refresh interval when broader monitoring is required.
@@ -176,12 +193,6 @@ Set these options from the command line after installing the plugin:
 ```bash
 omarchy bar set robzolkos.github repositoryScope "Owned and organizations"
 omarchy bar set robzolkos.github actionScanBehavior "Recent repositories"
-```
-
-Point the widget at any GitHub Enterprise instance by setting its base URL. The URL may include a port or path and trailing slashes are ignored:
-
-```bash
-omarchy bar set robzolkos.github githubUrl "https://github.example.com"
 ```
 
 Restore the narrowest behavior with:
@@ -215,9 +226,9 @@ The shell watches local plugin files, making QML iteration fast.
 
 ## How it works
 
-`Service.qml` schedules an executable helper, `omarchy-github-fetch`, which uses `gh api` for authenticated GitHub data, reads the public profile contribution graph with `curl`, and processes responses with `jq`.
+`Service.qml` schedules an executable helper, `omarchy-github-fetch`, which uses `gh api` for authenticated GitHub data, falls back to the public profile contribution graph with `curl` when needed, and processes responses with `jq`.
 
-- The profile graph fragment supplies contribution totals, daily counts, and levels that exactly match the GitHub profile. GraphQL provides a fallback if the fragment is unavailable.
+- The signed-in GraphQL contribution calendar supplies contribution totals, daily counts, and levels. It buckets days in the time zone set on your GitHub account, which is what your profile shows you; the public profile fragment is rendered in UTC for anonymous requests and shifts evening activity onto the next day. The fragment remains a fallback if GraphQL is unavailable.
 - GraphQL retrieves every repository in the configured scope and exact aggregate counts.
 - REST retrieves notifications and workflow runs.
 - GitHub issue search retrieves review requests and assigned issues.
@@ -231,7 +242,7 @@ The shell watches local plugin files, making QML iteration fast.
 Run the helper directly to inspect its JSON output:
 
 ```bash
-./omarchy-github-fetch --github-url https://github.com --action-scan recent --action-repo-limit 15 | jq
+./omarchy-github-fetch --action-scan recent --action-repo-limit 15 | jq
 ```
 
 ## License

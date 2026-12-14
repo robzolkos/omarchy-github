@@ -3,7 +3,7 @@ Panel 1.0 Panel.qml
 BarIconButton 1.0 UiItem.qml
 KeyboardPanel 1.0 UiItem.qml
 PanelKeyCatcher 1.0 UiItem.qml
-PanelHero 1.0 UiItem.qml
+PanelHero 1.0 PanelHero.qml
 PanelActionButton 1.0 UiItem.qml
 BorderSurface 1.0 UiItem.qml
 PanelToolTip 1.0 UiItem.qml

@@ -97,6 +97,39 @@ TestCase {
     verify(command.indexOf("--automatic") >= 0)
   }
 
+  function test_explicit_public_origin_keeps_the_default_helper_command() {
+    var original = service.command(false)
+    service.settings = {githubUrl: "https://GitHub.com/"}
+    compare(service.githubUrl, "https://github.com")
+    compare(service.command(false), original)
+  }
+
+  function test_switching_hosts_discards_previous_fetches_and_mutations() {
+    var fetch = fetchProcess()
+    service.settings = {githubUrl: "https://git.example.test/"}
+    compare(service.githubUrl, "https://git.example.test")
+    wait(0)
+    fetch.complete(0, payload("ready", "Public", [notification("101")]), "")
+    compare(service.notifications.length, 0)
+    tryVerify(function() { return fetch.running })
+    compare(fetch.command.slice(1, 3), ["--github-url", "https://git.example.test"])
+    fetch.complete(0, payload("ready", "Enterprise", [notification("202")]), "")
+    compare(service.notifications[0].id, "202")
+    service.markNotificationRead("202")
+    var mark = QsIo.ProcessRegistry.processes.find(function(process) {
+      return process.command.indexOf("--mark-notification-read") !== -1
+    })
+    verify(mark && mark.running)
+    compare(mark.command.slice(1), ["--github-url", "https://git.example.test", "--mark-notification-read", "202"])
+
+    service.settings = {githubUrl: "https://github.com"}
+    mark.complete(1, '{"state":"error","message":"Old host error"}', "")
+    compare(service.notifications.length, 0)
+    compare(service.notificationActionStatus, "")
+    tryVerify(function() { return fetch.running })
+    compare(fetch.command.indexOf("--github-url"), -1)
+  }
+
   function test_queued_automatic_refresh_stays_cache_aware() {
     service.automaticRefresh()
     compare(service.refreshQueued, true)
@@ -158,23 +191,9 @@ TestCase {
     verify(marking.running)
     compare(marking.command, [
       service.helperPath(),
-      "--github-url", "https://github.com",
       "--mark-all-read-before", "2020-01-02T00:00:00Z",
       "--mark-boundary-notification", "101"
     ])
-  }
-
-  function test_enterprise_url_is_normalized_and_passed_to_helper() {
-    service.destroy()
-    service = serviceComponent.createObject(this)
-    verify(service !== null)
-    service.settings = {githubUrl: "https://git.example.test/platform/"}
-
-    compare(service.githubUrl, "https://git.example.test/platform")
-    var command = service.command(false)
-    var option = command.indexOf("--github-url")
-    verify(option >= 0)
-    compare(command[option + 1], "https://git.example.test/platform")
   }
 
   function test_successful_bulk_mark_reconciles_hidden_rows() {
