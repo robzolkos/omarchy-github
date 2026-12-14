@@ -121,6 +121,40 @@ TestCase {
     verify(!process.running, "One settings update should not queue a second refresh")
   }
 
+  function test_failed_actions_explain_hidden_runs_when_no_rows_remain() {
+    panel = panelComponent.createObject(null)
+    verify(panel !== null)
+    injectHostSettings({})
+    var process = fetchProcess()
+    finishReady(process)
+    panel.open()
+    var section = findChild(panel, "recentFailedActions")
+    verify(section !== null)
+    var note = findChild(section, "dashboardSectionNote")
+    verify(note !== null)
+    verify(!section.visible)
+
+    process.complete(0, '{"state":"ready","failedActions":[],"hiddenFailedActionsCount":5}', "")
+    compare(section.count, 0)
+    verify(section.visible)
+    verify(note.visible)
+    compare(note.text, "5 hidden · a later run passed")
+
+    var remaining = [{id: 17, name: "CI", repository: "octocat/hello", conclusion: "failure", url: "https://github.com/octocat/hello/actions/runs/17"}]
+    panel.close()
+    panel.open()
+    process.complete(0, JSON.stringify({state: "ready", failedActions: remaining, hiddenFailedActionsCount: 5}), "")
+    compare(section.count, 1)
+    verify(note.visible)
+
+    panel.close()
+    panel.open()
+    process.complete(0, JSON.stringify({state: "ready", failedActions: remaining}), "")
+    compare(section.count, 1)
+    verify(section.visible)
+    verify(!note.visible) // older cached snapshots don't carry the hidden count
+  }
+
   function test_notification_activation_obeys_url_policy_data() {
     return [
       { tag: "browser", behavior: "Browser tab", browserCount: 1, webAppCount: 0 },

@@ -23,6 +23,7 @@ Item {
     property int myPullRequestsTotal: 0
     property var actions: []
     property var failedActions: []
+    property int hiddenFailedActionsCount: 0
     property var repositories: []
     property var warnings: []
     property var rateLimit: null
@@ -361,6 +362,7 @@ Item {
                 myPullRequestsTotal = Number(data.myPullRequestsTotal) || myPullRequests.length;
                 actions = Array.isArray(data.actions) ? data.actions : [];
                 failedActions = Array.isArray(data.failedActions) ? data.failedActions : [];
+                hiddenFailedActionsCount = Number.isInteger(data.hiddenFailedActionsCount) && data.hiddenFailedActionsCount > 0 ? data.hiddenFailedActionsCount : 0;
                 repositories = Array.isArray(data.repositories) ? data.repositories : [];
                 contributions = data.contributions && Array.isArray(data.contributions.days) ? data.contributions : {total: 0, days: []};
                 warnings = Array.isArray(data.warnings) ? data.warnings : [];

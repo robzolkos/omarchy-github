@@ -168,6 +168,10 @@ if [[ $endpoint == /repos/octocat/hello/actions/runs* ]]; then
 {"workflow_runs":[{"id":10,"name":"CI","display_title":"Build","status":"queued","conclusion":null,"head_branch":"main","html_url":"https://github.com/octocat/hello/actions/runs/10","created_at":"$now","updated_at":"$now"}]}
 JSON
   elif [[ $endpoint == *status=completed* ]]; then
+    if [[ -n ${GH_COMPLETED_PAGES:-} ]]; then
+      jq -c '.[]' "$GH_COMPLETED_PAGES"
+      exit 0
+    fi
     jq -n --arg now "$now" '{workflow_runs:[range(100)|{id:(2000+.),name:"Passed",status:"completed",conclusion:"success",created_at:$now,updated_at:$now}]}'
     cat <<JSON
 {"workflow_runs":[{"id":11,"name":"Test","status":"completed","conclusion":"failure","head_branch":"main","html_url":"https://github.com/octocat/hello/actions/runs/11","created_at":"$now","updated_at":"$now"}]}
@@ -181,6 +185,7 @@ exit 1
 GH
 chmod +x "$sandbox/gh"
 out=$(PATH="$sandbox:$PATH" "$HELPER" --action-scan all --failed-days 7 --failed-limit 5)
+sort "$GH_TEST_LOG" >"$sandbox/actions-baseline-calls"
 assert_jq '.state == "ready" and .login == "octocat"' "$out" "ready state"
 assert_jq '.repositories|length == 1 and .[0].issues == 3 and .[0].prs == 2 and .[0].stars == 42 and .[0].activeActions == 1' "$out" "repository metrics"
 assert_jq '.notifications|length == 2 and .[0].url == "https://github.com/octocat/hello/pull/7" and .[1].url == "https://github.com/octocat/hello"' "$out" "type-aware notification conversion and fallback"
@@ -223,6 +228,47 @@ grep -q -- '--paginate.*status=queued' "$GH_TEST_LOG" || fail "queued Actions re
 grep -q 'status=completed.*created=%3E%3D' "$GH_TEST_LOG" || fail "completed Actions request was not date bounded"
 grep -q 'review-requested%3A%40me+draft%3Afalse+archived%3Afalse' "$GH_TEST_LOG" || fail "review request search was not draft and archive filtered"
 grep -q 'assignee%3A%40me+archived%3Afalse' "$GH_TEST_LOG" || fail "assigned issue search was not archive filtered"
+
+# A later success lives on a separate page. The repeated older run (9) has
+# the latest update time, not the latest run number. Only the five comparable
+# failures should be hidden, and they must not fill the visible results limit.
+fixture="$sandbox/actions-pages.json"
+jq -n --argjson now "$(date +%s)" '
+  def at($offset): ($now + $offset | todateiso8601);
+  def run($id; $number; $result):
+    {id:$id, run_number:$number, run_attempt:1, name:"CI", workflow_id:101,
+     head_repository:{id:9}, head_branch:"main", event:"push", status:"completed",
+     conclusion:$result, created_at:at(-3600 + $number), updated_at:at(-1200 + $number)};
+  [{workflow_runs:[
+    (range(11; 16) | run(.; .; "failure") | .updated_at = at(-30 + .id)),
+    (run(17; 17; "failure") | .updated_at = at(-60)),
+    (run(21; 3; "failure") | .workflow_id = 102),
+    (run(22; 3; "failure") | .head_branch = "feature"),
+    (run(23; 3; "failure") | .head_repository.id = 10),
+    (run(24; 3; "failure") | .event = "pull_request"),
+    (run(25; 3; "failure") | .head_repository = null),
+    (run(26; 3; "failure") | .head_branch = "canceled-example"),
+    (run(28; 4; "failure") | .created_at = at(-8 * 86400)),
+    (run(30; 30; "failure") | .head_branch = "same-run-rerun")
+  ]}, {workflow_runs:[
+    run(16; 16; "success"),
+    (run(9; 9; "success") | .run_attempt = 2 | .updated_at = at(-2)),
+    (run(27; 4; "cancelled") | .head_branch = "canceled-example"),
+    (run(30; 30; "success") | .head_branch = "same-run-rerun" | .run_attempt = 2)
+  ]}]
+' >"$fixture"
+: >"$GH_TEST_LOG"
+capped=$(GH_COMPLETED_PAGES="$fixture" PATH="$sandbox:$PATH" "$HELPER" --action-scan all --failed-days 7 --failed-limit 1)
+assert_jq '[.failedActions[].id] == [17]' "$capped" "remove superseded failures across pages before applying the display limit"
+assert_jq '.hiddenFailedActionsCount == 5' "$capped" "count only superseded failures in the lookback window"
+diff -u "$sandbox/actions-baseline-calls" <(sort "$GH_TEST_LOG") || fail "supersession changed the GitHub requests"
+: >"$GH_TEST_LOG"
+cached_actions=$(GH_COMPLETED_PAGES="$fixture" PATH="$sandbox:$PATH" "$HELPER" --action-scan all --failed-days 7 --failed-limit 1 --automatic --refresh-interval 900)
+[[ $cached_actions == "$capped" && ! -s $GH_TEST_LOG ]] || fail "fresh cache did not retain the hidden count without API calls"
+uncapped=$(GH_COMPLETED_PAGES="$fixture" PATH="$sandbox:$PATH" "$HELPER" --action-scan all --failed-days 7 --failed-limit 20)
+assert_jq '[.failedActions[].id] | sort == [17,21,22,23,24,25,26]' "$uncapped" "retain incomparable and newer failures but not an older attempt of an already successful run"
+assert_jq '.hiddenFailedActionsCount == 0' "$out" "unknown workflow identity does not count as superseded"
+
 : >"$GH_TEST_LOG"
 out_archived_reviews=$(PATH="$sandbox:$PATH" "$HELPER" --action-scan off --include-archived-reviews true)
 assert_jq '(.reviewRequests|length == 1) and (.assignedIssues|length == 1)' "$out_archived_reviews" "searches still return with archived included"
