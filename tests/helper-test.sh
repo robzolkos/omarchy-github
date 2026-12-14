@@ -92,6 +92,16 @@ fi
 if [[ $1 == api && $2 == graphql ]]; then
   printf '%s\n' "$*" >>"$GH_TEST_LOG"
   if [[ $* == *contributionsCollection* ]]; then
+    case ${GH_CONTRIBUTION_CASE:-} in
+      throttled) echo 'gh: secondary rate limit (HTTP 429)' >&2; exit 1 ;;
+      unavailable) echo 'gh: HTTP 503 Service Unavailable' >&2; exit 1 ;;
+      empty)
+        printf '%s\n' '{"data":{"viewer":{"contributionsCollection":{"contributionCalendar":{"totalContributions":0,"weeks":[]}}},"rateLimit":{"remaining":0,"resetAt":"2026-01-01T01:00:00Z","cost":1}}}'
+        exit 0 ;;
+      no-activity)
+        printf '%s\n' '{"data":{"viewer":{"contributionsCollection":{"contributionCalendar":{"totalContributions":0,"weeks":[{"contributionDays":[{"date":"2025-09-07","contributionCount":0,"contributionLevel":"NONE"}]}]}}}}}'
+        exit 0 ;;
+    esac
     if [[ ${GH_CONTRIBUTION_RATE:-} == true ]]; then
       printf '%s\n' '{"data":{"viewer":{"contributionsCollection":{"contributionCalendar":{"totalContributions":1,"weeks":[{"contributionDays":[{"date":"2025-09-07","contributionCount":1,"contributionLevel":"FIRST_QUARTILE"}]}]}}},"rateLimit":{"remaining":0,"resetAt":"2026-01-01T01:00:00Z","cost":1}}}'
       exit 0
@@ -188,11 +198,21 @@ profile_fallback=$(GH_INVALID_CONTRIBUTIONS=true PATH="$sandbox:$PATH" "$HELPER"
 assert_jq '(.contributions.total == 15) and (.contributions.days|length == 369) and (.warnings|length == 0)' "$profile_fallback" "an invalid GraphQL calendar falls back to the profile graph without a warning"
 assert_jq '(.contributions.days[0].count == 1 and .contributions.days[0].level == 1) and (.contributions.days[1].count == 14 and .contributions.days[1].level == 4)' "$profile_fallback" "profile contribution counts and levels stay paired by date"
 grep -q 'https://github.com/users/octocat/contributions' "$GH_TEST_LOG" || fail "GraphQL fallback did not request the profile graph"
+for calendar_case in throttled unavailable empty; do
+  recovered=$(GH_CONTRIBUTION_CASE="$calendar_case" PATH="$sandbox:$PATH" "$HELPER" --action-scan off)
+  assert_jq '(.contributions.total == 15) and (.contributions.days|length == 369)' "$recovered" "$calendar_case calendar uses the profile fallback"
+  assert_jq '.state == "ready" and (.warnings|length == 0) and .rateLimit.remaining == 4999' "$recovered" "$calendar_case calendar does not degrade the dashboard after recovery"
+done
+no_activity=$(GH_CONTRIBUTION_CASE=no-activity PATH="$sandbox:$PATH" "$HELPER" --action-scan off)
+assert_jq '.contributions == {total:0, days:[{date:"2025-09-07", count:0, level:0}]}' "$no_activity" "a nonempty calendar with zero contributions is valid"
 invalid_contributions=$(CURL_INVALID_CONTRIBUTIONS=true GH_INVALID_CONTRIBUTIONS=true PATH="$sandbox:$PATH" "$HELPER" --action-scan off)
 assert_jq '(.contributions.total == 0) and (.contributions.days|length == 0) and (.warnings|index("contributions: invalid API response") != null)' "$invalid_contributions" "invalid API and profile contribution payloads fall back with a warning"
 contribution_rate=$(CURL_FAIL_CONTRIBUTIONS=true GH_CONTRIBUTION_RATE=true PATH="$sandbox:$PATH" "$HELPER" --action-scan off)
 assert_jq '.rateLimit.remaining == 0 and .rateLimit.cost == 1 and .state == "rate-limited"' "$contribution_rate" "contribution API fallback updates the displayed rate limit"
-grep -q 'contributionsCollection.*rateLimit.*remaining' "$GH_TEST_LOG" || fail "contribution fallback did not request the final rate limit"
+grep -q 'contributionsCollection.*rateLimit.*remaining' "$GH_TEST_LOG" || fail "contribution calendar did not request the final rate limit"
+rm -f "$XDG_CACHE_HOME/omarchy-github/refresh-state.json"
+unrecovered=$(GH_CONTRIBUTION_CASE=throttled CURL_FAIL_CONTRIBUTIONS=true PATH="$sandbox:$PATH" "$HELPER" --action-scan off)
+assert_jq '.state == "rate-limited"' "$unrecovered" "rate-limit evidence is preserved when both calendar sources fail"
 rm -f "$XDG_CACHE_HOME/omarchy-github/refresh-state.json"
 assert_jq '(.myPullRequests|length == 2) and (.myPullRequests[0].id == "octocat/hello#7") and (.myPullRequests[0].checks == "FAILURE")' "$out" "authored pull requests with check rollup"
 assert_jq '(.myPullRequests[1].checks == "NONE") and (.myPullRequests[1].draft == true)' "$out" "missing rollup falls back to NONE"

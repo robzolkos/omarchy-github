@@ -563,13 +563,10 @@ fi
 printf '{"total":0,"days":[]}' >"$tmp/contributions.json"
 if bool "$include_contributions"; then
   contributions_ok=false
-  graphql_contributions_invalid=false
-  if ! contributions=$(gh api graphql -f query='query { viewer { contributionsCollection { contributionCalendar { totalContributions weeks { contributionDays { date contributionCount contributionLevel } } } } } rateLimit { remaining resetAt cost } }' 2>"$tmp/contributions.err"); then
-    api_error contributions "$tmp/contributions.err"
+  graphql_contributions_failure=""
+  if ! contributions=$(gh api graphql -f query='query { viewer { contributionsCollection { contributionCalendar { totalContributions weeks { contributionDays { date contributionCount contributionLevel } } } } } rateLimit { remaining resetAt cost } }' 2>"$tmp/contributions.stderr"); then
+    graphql_contributions_failure=request
   else
-    if printf '%s' "$contributions" | jq -e '.data.rateLimit | select(type == "object" and (.remaining | type) == "number" and (.resetAt | type) == "string" and (.cost | type) == "number")' >"$tmp/rate.next" 2>/dev/null; then
-      mv "$tmp/rate.next" "$tmp/rate.json"
-    fi
     if ! printf '%s' "$contributions" | jq -e '
       def whole_nonnegative: type == "number" and . >= 0 and . == floor;
       .data.viewer.contributionsCollection.contributionCalendar as $calendar
@@ -585,12 +582,15 @@ if bool "$include_contributions"; then
               | ["NONE", "FIRST_QUARTILE", "SECOND_QUARTILE", "THIRD_QUARTILE", "FOURTH_QUARTILE"]
               | index($level) != null))))
       | {total:$calendar.totalContributions, days:[$calendar.weeks[].contributionDays[] | {date:.date, count:.contributionCount, level:({"NONE":0,"FIRST_QUARTILE":1,"SECOND_QUARTILE":2,"THIRD_QUARTILE":3,"FOURTH_QUARTILE":4}[.contributionLevel])}]}
-      | select((.total | whole_nonnegative) and ((.days | type) == "array") and all(.days[]; ((.date | type) == "string") and (.count | whole_nonnegative) and ((.level | type) == "number") and .level >= 0 and .level <= 4))
+      | select((.days | length) > 0)
     ' >"$tmp/contributions.next" 2>/dev/null; then
-      graphql_contributions_invalid=true
+      graphql_contributions_failure=invalid
     else
       mv "$tmp/contributions.next" "$tmp/contributions.json"
       contributions_ok=true
+      if printf '%s' "$contributions" | jq -e '.data.rateLimit | select(type == "object" and (.remaining | type) == "number" and (.resetAt | type) == "string" and (.cost | type) == "number")' >"$tmp/rate.next" 2>/dev/null; then
+        mv "$tmp/rate.next" "$tmp/rate.json"
+      fi
     fi
   fi
 
@@ -615,8 +615,15 @@ if bool "$include_contributions"; then
         contributions_ok=true
       fi
     fi
-    if [[ $contributions_ok == false && $graphql_contributions_invalid == true ]]; then
-      printf '%s\n' 'contributions: invalid API response' >>"$warnings"
+    if [[ $contributions_ok == false ]]; then
+      if [[ $graphql_contributions_failure == request ]]; then
+        # Only an unrecovered failure contributes to dashboard-wide error
+        # classification, which reads the helper's *.err files.
+        mv "$tmp/contributions.stderr" "$tmp/contributions.err"
+        api_error contributions "$tmp/contributions.err"
+      else
+        printf '%s\n' 'contributions: invalid API response' >>"$warnings"
+      fi
     fi
   fi
 fi
