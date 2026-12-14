@@ -451,6 +451,7 @@ Panel {
                   Shape {
                     id: spinner
                     anchors.centerIn: parent
+                    objectName: "githubRefreshSpinner"
                     width: Math.round(Style.font.icon * 0.85)
                     height: width
                     preferredRendererType: Shape.CurveRenderer
@@ -520,6 +521,7 @@ Panel {
                 }
 
                 PanelActionButton {
+                  objectName: "githubSettingsGear"
                   iconText: "󰒓"
                   tooltipText: "GitHub settings"
                   foreground: root.foreground
