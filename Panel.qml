@@ -344,12 +344,30 @@ Panel {
     function status(): string { return github.state }
   }
 
+  AttentionPreview {
+    id: attentionPreview
+    objectName: "githubAttentionPreview"
+    available: github.login !== "" && github.fetchedAt !== ""
+    stale: github.state !== "ready"
+    fontFamily: root.fontFamily
+    notifications: github.notifications
+    failingPullRequests: github.failingPullRequests
+    failedRuns: github.visibleFailedActions
+  }
+
   BarIconButton {
     id: button
+    objectName: "githubBarButton"
     anchors.fill: parent
     bar: root.bar
     text: ""
     active: github.alarming
+    tooltipText: root.opened ? "" : attentionPreview.text
+    onTooltipTextChanged: {
+      if (!bar || !tooltipHovered) return
+      if (tooltipText !== "") bar.showTooltip(button, tooltipText)
+      else bar.hideTooltip(button)
+    }
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton || buttonCode === Qt.MiddleButton) github.refresh()
       else root.toggle()
