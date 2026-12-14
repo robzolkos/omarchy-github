@@ -18,6 +18,7 @@ Rectangle {
   property string value: ""
   property string iconText: ""
   property string tooltipText: ""
+  property bool tooltipHovered: false
   property string fontFamily: ""
   property color foreground: "white"
   property color hoverColor: "transparent"

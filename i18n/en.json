@@ -1,0 +1,13 @@
+{
+  "hover.heading": { "one": "%1 item needs attention", "other": "%1 items need attention" },
+  "hover.empty": "No unread notifications or tracked failures",
+  "hover.unavailable": "Open GitHub to check dashboard status",
+  "hover.cached": "Cached · %1",
+  "hover.untitled": "Untitled",
+  "hover.repositoryItem": "%1 — %2",
+  "hover.notification": "Notification · %1",
+  "hover.pull": "PR check · %1",
+  "hover.workflow": "Workflow · %1",
+  "hover.more": "+%1 more",
+  "hover.totals": "Unread: %1 · Red PRs: %2 · Failed runs: %3"
+}

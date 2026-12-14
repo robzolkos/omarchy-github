@@ -89,9 +89,10 @@ Item {
     // exists to surface, so it counts toward the alarming state. Drafts are
     // excluded: a red check on work you have not offered up yet is expected,
     // and it would leave the icon permanently lit.
-    readonly property int failingPullRequestCount: myPullRequests.filter(function(item) {
+    readonly property var failingPullRequests: myPullRequests.filter(function(item) {
         return !item.draft && root.isBrokenCheck(item.checks) && !root.isFailureDismissed(item.dismissalKey);
-    }).length
+    })
+    readonly property int failingPullRequestCount: failingPullRequests.length
     readonly property bool iconAlwaysUnlit: boolSetting("iconAlwaysUnlit", false)
     // An unrecognised value falls back to the web app window rather than the
     // browser, so a stale entry cannot silently revert the default behaviour.

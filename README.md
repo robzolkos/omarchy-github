@@ -102,6 +102,7 @@ omarchy plugin remove robzolkos.github
 
 | Input | Action |
 | --- | --- |
+| Hover Octocat | Preview unread notifications, failing PR checks, and unresolved workflow failures from the last dashboard snapshot |
 | Left click Octocat | Open or close the dashboard |
 | Right or middle click Octocat | Refresh |
 | Click a row | Open it on GitHub; notification rows are also marked read |
