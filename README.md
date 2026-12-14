@@ -112,6 +112,7 @@ omarchy plugin remove robzolkos.github
 | `j` / `k` or arrow keys | Move through visible rows |
 | `Enter` / `Space` | Open the highlighted row |
 | `m` | Mark the highlighted notification read |
+| Check button on a failed run or red PR check, or `d` on the highlighted row | Dismiss that failure locally |
 | `/` | Focus repository search |
 | `r` | Refresh |
 | `Escape` in search | Clear search and return to row navigation |
@@ -120,6 +121,8 @@ omarchy plugin remove robzolkos.github
 Rows open through `omarchy-launch-webapp` by default, so GitHub gets a dedicated app window rather than a tab in an already-crowded browser. That helper targets Chromium-based default browsers and falls back to `chromium.desktop`; if you have no Chromium-based browser, switch **Open links** to **Browser tab** and rows open through `xdg-open` using your default URL handler instead. This also lets a workspace-aware browser launcher choose the destination without a separate focus command switching workspaces first.
 
 Activity sections show five items initially and expand to a bounded list of 25. **Open in GitHub** takes you to the corresponding complete GitHub view where one is available.
+
+Failure dismissals survive a restart and are private to the signed-in GitHub account on this machine. A new failed run attempt or a new PR head commit can alert again. Dismissing a PR's red check keeps the PR link visible and does not change anything on GitHub.
 
 The notifications footer also carries **Mark all read**. The first click captures the displayed notification snapshot and changes the label to **Confirm?**; only the second click sends the request. The confirmation lapses after a few seconds, when the panel closes, when a refresh changes the notification list, and whenever another mark is running. Notifications before the newest displayed second are handled in bulk, while displayed threads from that boundary second are marked by ID so same-second arrivals stay unread. The dashboard refreshes from GitHub after every attempt; large inboxes processed asynchronously may briefly retain threads that are already on their way out.
 

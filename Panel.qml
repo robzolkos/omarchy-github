@@ -99,7 +99,7 @@ Panel {
     add("mypull", sectionRows(github.myPullRequests, myPullsExpanded))
     add("issue", sectionRows(github.assignedIssues, issuesExpanded))
     add("action", sectionRows(github.actions, actionsExpanded))
-    add("failure", sectionRows(github.failedActions, failuresExpanded))
+    add("failure", sectionRows(github.visibleFailedActions, failuresExpanded))
     add("repository", displayedRepositories)
     return targets
   }
@@ -131,6 +131,11 @@ Panel {
   }
   function markSelectedRead() {
     if (selectedTarget && selectedTarget.kind === "notification") github.markNotificationRead(String(selectedTarget.row.id || ""))
+  }
+  function dismissSelectedFailure() {
+    if (!selectedTarget) return
+    if (selectedTarget.kind === "failure" || (selectedTarget.kind === "mypull" && github.isBrokenCheck(selectedTarget.row.checks)))
+      github.dismissFailure(selectedTarget.row.dismissalKey)
   }
   function applyPanelWheel(event) {
     if (!panelFlick || (sortPicker && sortPicker.popupOpen)) return false
@@ -362,6 +367,7 @@ Panel {
         if (text === "r" || text === "R") github.refresh()
         else if (text === "/") Qt.callLater(function() { search.forceActiveFocus() })
         else if (text === "m" || text === "M") root.markSelectedRead()
+        else if (text === "d" || text === "D") root.dismissSelectedFailure()
       }
 
       // Rotating the key catcher flips both pages together as one card.
@@ -544,11 +550,11 @@ Panel {
           }
 
           Text {
-            visible: github.notificationActionStatus !== ""
+            visible: text !== ""
             width: parent.width
-            text: github.notificationActionStatus
+            text: github.dismissalStatus || github.notificationActionStatus
             textFormat: Text.PlainText
-            color: root.dim
+            color: github.dismissalStatus !== "" ? root.urgent : root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             horizontalAlignment: Text.AlignHCenter
@@ -633,6 +639,7 @@ Panel {
 
           DashboardSection {
             visible: count > 0
+            objectName: "myPullRequestsSection"
             title: "MY PULL REQUESTS"
             // The search is capped at one page, so the fetched list can be
             // shorter than the real total. Show the total rather than implying
@@ -671,9 +678,10 @@ Panel {
             objectName: "recentFailedActions"
             visible: count > 0 || note !== ""
             title: "RECENT FAILED ACTIONS"
-            count: github.failedActions.length
-            note: github.hiddenFailedActionsCount > 0 ? github.hiddenFailedActionsCount + " hidden · a later run passed" : ""
-            model: root.sectionRows(github.failedActions, root.failuresExpanded)
+            count: github.visibleFailedActions.length
+            note: [github.hiddenFailedActionsCount > 0 ? github.hiddenFailedActionsCount + " hidden · a later run passed" : "",
+                   github.manuallyDismissedRunCount > 0 ? github.manuallyDismissedRunCount + " dismissed" : ""].filter(Boolean).join(" · ")
+            model: root.sectionRows(github.visibleFailedActions, root.failuresExpanded)
             expanded: root.failuresExpanded
             onToggleExpanded: root.failuresExpanded = !root.failuresExpanded
             delegateComponent: failedActionDelegate
@@ -1102,6 +1110,7 @@ Panel {
       required property int index
       readonly property string checks: String(modelData.checks || "NONE")
       readonly property bool broken: github.isBrokenCheck(checks)
+      readonly property bool dismissed: broken && github.isFailureDismissed(dismissalKey)
       readonly property bool running: github.isRunningCheck(checks)
       width: parent ? parent.width : 0
       rowKind: "mypull"
@@ -1109,11 +1118,12 @@ Panel {
       rowId: String(modelData.id || modelData.url || index)
       // A repository with no workflows reports no rollup at all, which the
       // plain pull request glyph conveys without implying a pending run.
-      glyph: broken ? "󰅖" : (running ? "󰑮" : (checks === "SUCCESS" ? "󰄬" : ""))
+      glyph: broken && !dismissed ? "󰅖" : (running ? "󰑮" : (checks === "SUCCESS" ? "󰄬" : ""))
       title: modelData.title
-      detail: modelData.repository + " #" + modelData.number + (modelData.draft ? " · draft" : "") + " · " + root.checkLabel(checks) + " · " + root.relativeTime(modelData.updatedAt)
+      detail: modelData.repository + " #" + modelData.number + (modelData.draft ? " · draft" : "") + " · " + (dismissed ? "checks dismissed" : root.checkLabel(checks)) + " · " + root.relativeTime(modelData.updatedAt)
       url: modelData.url
-      danger: broken
+      dismissalKey: broken ? String(modelData.dismissalKey || "") : ""
+      danger: broken && !dismissed
       pulse: running
     }
   }
@@ -1164,6 +1174,7 @@ Panel {
       title: modelData.name
       detail: modelData.repository + " · " + modelData.conclusion + " · " + root.relativeTime(modelData.updatedAt)
       url: modelData.url
+      dismissalKey: String(modelData.dismissalKey || "")
       danger: true
     }
   }
@@ -1350,6 +1361,8 @@ Panel {
     property bool pulse: false
     property bool danger: false
     property bool showReadAction: false
+    property string dismissalKey: ""
+    readonly property bool showDismissAction: github.canDismissFailure(dismissalKey)
     property bool showTrailingIndicator: true
     property string notificationId: ""
     property string rowKind: ""
@@ -1412,7 +1425,7 @@ Panel {
         }
       }
       Text {
-        visible: linkRow.showTrailingIndicator
+        visible: linkRow.showTrailingIndicator && !linkRow.showDismissAction
         text: "󰅂"
         color: root.dim
         font.family: root.fontFamily
@@ -1421,7 +1434,7 @@ Panel {
     }
     BorderSurface {
       id: readActionStrip
-      visible: linkRow.showReadAction
+      visible: linkRow.showReadAction || linkRow.showDismissAction
       anchors.right: parent.right
       anchors.top: parent.top
       anchors.bottom: parent.bottom
@@ -1445,14 +1458,17 @@ Panel {
       PanelActionButton {
         id: readAction
         anchors.fill: parent
-        enabled: github.markingNotificationId !== linkRow.notificationId
-        iconText: github.markingNotificationId === linkRow.notificationId ? "󰑐" : "󰄬"
-        tooltipText: "Mark this notification read (M)"
+        enabled: linkRow.showReadAction ? github.markingNotificationId !== linkRow.notificationId : !github.dismissalBusy
+        iconText: linkRow.showReadAction && github.markingNotificationId === linkRow.notificationId ? "󰑐" : "󰄬"
+        tooltipText: linkRow.showReadAction ? "Mark this notification read (M)" : "Dismiss this failure (D)"
         foreground: root.foreground
         hoverColor: Commons.Color.accent
         fontFamily: root.fontFamily
         bordered: false
-        onClicked: github.markNotificationRead(linkRow.notificationId)
+        onClicked: {
+          if (linkRow.showReadAction) github.markNotificationRead(linkRow.notificationId)
+          else github.dismissFailure(linkRow.dismissalKey)
+        }
       }
     }
   }
