@@ -45,6 +45,10 @@ Panel {
     { value: "Anything new", label: "Anything new" },
     { value: "Only failures", label: "Only failures, dot for waiting items" }
   ]
+  readonly property var failedRunAlertsOptions: [
+    { value: "Any run", label: "Any run" },
+    { value: "Runs I started", label: "Runs I started" }
+  ]
   readonly property var runningAnimationOptions: [
     { value: "Off", label: "Off" },
     { value: "Runs I started", label: "Runs I started" },
@@ -258,6 +262,7 @@ Panel {
     refreshIntervalDropdown.close()
     contributionsPositionDropdown.close()
     iconAlertLevelDropdown.close()
+    failedRunAlertsDropdown.close()
     runningAnimationDropdown.close()
     if (sortPicker) sortPicker.close()
     pageFlip.restart()
@@ -1148,6 +1153,35 @@ Panel {
                 onChanged: function(value) { root.persistSettings({ iconAlertLevel: value }) }
 
                 Binding on value { value: github.iconAlertLevel }
+              }
+            }
+
+            Column {
+              // Anything new never lights the icon for failed runs.
+              visible: root.onlyFailures
+              width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                text: "ALERT ON FAILED RUNS"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+
+              Dropdown {
+                id: failedRunAlertsDropdown
+                width: parent.width
+                showLabel: false
+                options: root.failedRunAlertsOptions
+                foreground: root.foreground
+                background: Commons.Color.popups.background
+                accent: Commons.Color.accent
+                fontFamily: root.fontFamily
+                onChanged: function(value) { root.persistSettings({ failedRunAlerts: value }) }
+
+                Binding on value { value: github.failedRunAlerts }
               }
             }
 

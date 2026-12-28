@@ -61,6 +61,27 @@ TestCase {
     verify(!service.alarming && !service.waiting && !service.running)
   }
 
+  function test_failed_runs_can_alert_only_for_their_starter() {
+    var service = make({iconAlertLevel: "Only failures"})
+    var mine = failure("failure"), theirs = failure("failure"), approval = failure("action_required")
+    mine.actor = "octocat"
+    theirs.actor = approval.actor = "someone"
+    service.apply(payload({failedActions: [theirs]}))
+    verify(service.alarming)
+    service.settings = {iconAlertLevel: "Only failures", failedRunAlerts: "Runs I started"}
+    verify(!service.alarming && !service.waiting)
+    compare(service.visibleFailedActions.length, 1) // still listed
+    service.apply(payload({failedActions: [theirs, approval]}))
+    verify(!service.alarming && service.waiting)
+    service.apply(payload({failedActions: [theirs, mine]}))
+    verify(service.alarming)
+    compare(service.brokenCount, 1)
+    service.apply(payload({failedActions: [failure("failure")]})) // cached before actors were recorded
+    verify(!service.alarming)
+    service.apply(payload({myPullRequests: [{checks: "FAILURE", dismissalKey: "pr:a"}]}))
+    verify(service.alarming)
+  }
+
   function test_dismissing_a_failed_run_unlights_the_icon() {
     var service = make({iconAlertLevel: "Only failures"})
     service.apply(payload({notifications: [{id: "1"}], failedActions: [failure("failure")]}))

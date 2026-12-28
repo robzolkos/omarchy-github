@@ -124,10 +124,13 @@ Item {
         if (value === "any run") return "Any run";
         return "Off";
     }
+    readonly property string failedRunAlerts: String(setting("failedRunAlerts", "Any run")).toLowerCase() === "runs i started" ? "Runs I started" : "Any run"
     // A run held for approval is listed with the failures, but it is waiting on
     // someone rather than broken.
     readonly property int approvalRunCount: visibleFailedActions.filter(function(item) { return item.conclusion === "action_required"; }).length
-    readonly property int brokenCount: visibleFailedActions.length - approvalRunCount + failingPullRequestCount
+    readonly property int brokenCount: failingPullRequestCount + visibleFailedActions.filter(function(item) {
+        return item.conclusion !== "action_required" && (failedRunAlerts === "Any run" || root.startedByMe(item));
+    }).length
     readonly property bool alarming: !iconAlwaysUnlit && (iconAlertLevel === "Only failures" ? brokenCount > 0
         : unreadCount > 0 || actionCount > 0 || reviewRequests.length > 0 || failingPullRequestCount > 0)
     // The quieter second level, for things that need a person but are not broken.
@@ -138,7 +141,7 @@ Item {
     readonly property var trackedRuns: !tracksRuns ? [] : actions.filter(function(item) {
         // Pending and waiting runs can sit for days behind an approval.
         return (item.status === "in_progress" || item.status === "queued")
-            && (runningAnimation === "Any run" || (login !== "" && item.actor === login));
+            && (runningAnimation === "Any run" || root.startedByMe(item));
     })
     readonly property bool running: trackedRuns.some(function(item) { return item.status === "in_progress"; })
     // Latest individually checked state by run ID. Kept across refreshes because
@@ -149,6 +152,10 @@ Item {
 
     // StatusCheckRollup groupings live here so the alarming count, the row label
     // and the row glyph cannot drift apart when a state is reclassified.
+    function startedByMe(run) {
+        return login !== "" && run.actor === login;
+    }
+
     function isBrokenCheck(checks) {
         var value = String(checks || "");
         return value === "FAILURE" || value === "ERROR";

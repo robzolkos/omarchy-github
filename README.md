@@ -152,7 +152,7 @@ Use the filter chips to show all repositories or only repositories with a non-ze
 
 ## Settings
 
-The everyday options — **Open links**, **Repository scope**, **Refresh interval**, **Light the bar icon for**, **Animate while workflows run**, and the archived, forked, and unlit-icon toggles — are also editable in the panel itself through the gear button in the header. Changes are written to the widget's entry in `shell.json` and apply immediately. The remaining options stay in Omarchy's bar widget settings.
+The everyday options — **Open links**, **Repository scope**, **Refresh interval**, **Light the bar icon for**, **Alert on failed runs**, **Animate while workflows run**, and the archived, forked, and unlit-icon toggles — are also editable in the panel itself through the gear button in the header. Changes are written to the widget's entry in `shell.json` and apply immediately. The remaining options stay in Omarchy's bar widget settings.
 
 Configure the widget through Omarchy's bar widget settings. Existing installations retain the narrower repository scope and bounded Actions scan:
 
@@ -175,10 +175,13 @@ Configure the widget through Omarchy's bar widget settings. Existing installatio
 | Failed Actions window | 7 days |
 | Maximum failed Actions | 20 |
 | Light the bar icon for | **Anything new** |
+| Alert on failed runs | **Any run** |
 | Animate while workflows run | **Off** |
 | Keep the bar icon unlit | Off |
 
 **Light the bar icon for** decides what counts as an alert. **Anything new** lights the icon for unread notifications, review requests, active Actions, and failing checks on your non-draft pull requests. **Only failures** lights it only for things that are broken, namely failed workflow runs and failing checks on your non-draft pull requests, and adds a small accent dot for things that are waiting: unread notifications, review requests, and runs awaiting approval. Dismissing a failure, or a later passing run, clears it.
+
+**Alert on failed runs** applies to **Only failures**. **Runs I started** stops other people's failed runs, and most bot runs, from lighting the icon, which helps in busy organizations. They stay listed in the panel and hover preview. Failing checks on your own pull requests still light it, and runs awaiting approval still show the dot whoever started them.
 
 **Animate while workflows run** circles the icon while a scanned workflow is in progress, either for **Runs I started** or **Any run**. Up to 10 active runs are checked once a minute, one request each and separately for each monitor's bar, so the animation stops soon after they finish. New runs are found by the normal refresh, so a run shorter than the refresh interval may never appear. It moves even when desktop animations are turned off, so leave it **Off** if you prefer no motion. **Keep the bar icon unlit** turns off the light, the dot, and the animation.
 

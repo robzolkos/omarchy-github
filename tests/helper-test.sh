@@ -197,7 +197,7 @@ JSON
     fi
     jq -n --arg now "$now" '{workflow_runs:[range(100)|{id:(2000+.),name:"Passed",status:"completed",conclusion:"success",created_at:$now,updated_at:$now}]}'
     cat <<JSON
-{"workflow_runs":[{"id":11,"run_attempt":1,"name":"Test","status":"completed","conclusion":"failure","head_branch":"main","html_url":"https://github.com/octocat/hello/actions/runs/11","created_at":"$now","updated_at":"$now"}]}
+{"workflow_runs":[{"id":11,"run_attempt":1,"triggering_actor":{"login":"friend"},"name":"Test","status":"completed","conclusion":"failure","head_branch":"main","html_url":"https://github.com/octocat/hello/actions/runs/11","created_at":"$now","updated_at":"$now"}]}
 JSON
   else
     printf '%s\n' '{"workflow_runs":[]}'
@@ -218,7 +218,7 @@ assert_jq '.notifications|length == 2 and .[0].url == "https://github.com/octoca
 assert_jq '.reviewRequests|length == 1 and .[0].repository == "octocat/hello"' "$out" "review requests"
 assert_jq '(.assignedIssues|length == 1) and (.assignedIssues[0].url|endswith("/issues/8"))' "$out" "assigned issues"
 assert_jq '(.actions|length == 1) and (.failedActions|length == 1)' "$out" "active and failed actions separated"
-assert_jq '.accountId == "123" and .failedActions[0].dismissalKey == "run:11:1" and .myPullRequests[0].dismissalKey == "pr:PR_7:0123456789abcdef0123456789abcdef01234567"' "$out" "failure dismissal identities come from the account, run attempt, and PR head"
+assert_jq '.accountId == "123" and .failedActions[0].dismissalKey == "run:11:1" and .failedActions[0].actor == "friend" and .myPullRequests[0].dismissalKey == "pr:PR_7:0123456789abcdef0123456789abcdef01234567"' "$out" "failure dismissal identities come from the account, run attempt, and PR head"
 assert_jq '.repositoryScope == "owned"' "$out" "default repository scope reported"
 assert_jq '.rateLimit.remaining == 4999 and (.warnings|length) == 0' "$out" "rate limit and warnings"
 assert_jq '(.contributions.total == 14) and (.contributions.days|length == 14)' "$out" "contribution calendar comes from the signed-in GraphQL calendar"
