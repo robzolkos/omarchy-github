@@ -19,6 +19,7 @@ mark_notification=""
 mark_all_before=""
 mark_boundary_notifications=()
 dismiss_failure=false
+check_runs=()
 automatic=false
 refresh_interval=900
 
@@ -49,6 +50,8 @@ Usage: omarchy-github-fetch [options]
                                 Preserve same-second arrivals by marking only
                                 the fetched boundary thread ID (repeatable)
   --dismiss-failure ACCOUNT KEY  Remember a versioned failure dismissal locally
+  --check-run OWNER/REPO ID     Report the current state of one workflow run
+                                without refreshing the dashboard (repeatable)
   --automatic                   Honor cache freshness for a scheduled refresh
   --refresh-interval N          Automatic refresh interval in seconds
 EOF
@@ -75,6 +78,7 @@ while (($#)); do
     --mark-all-read-before) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; mark_all_before=$2; shift 2 ;;
     --mark-boundary-notification) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; mark_boundary_notifications+=("$2"); shift 2 ;;
     --dismiss-failure) [[ $# -ge 3 ]] || { echo "--dismiss-failure requires an account and key" >&2; exit 2; }; dismiss_failure=true; dismiss_account=$2; dismiss_key=$3; shift 3 ;;
+    --check-run) [[ $# -ge 3 ]] || { echo "--check-run requires a repository and run ID" >&2; exit 2; }; check_runs+=("$2 $3"); shift 3 ;;
     --automatic) automatic=true; shift ;;
     --refresh-interval) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; refresh_interval=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -82,6 +86,9 @@ while (($#)); do
   esac
 done
 
+for check in "${check_runs[@]}"; do
+  if [[ ! $check =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+\ [1-9][0-9]{0,17}$ || $check == */.\ * || $check == */..\ * ]]; then echo "invalid --check-run" >&2; exit 2; fi
+done
 if ! integer "$action_limit" || ((action_limit < 1 || action_limit > 500)); then echo "invalid --action-repo-limit" >&2; exit 2; fi
 if ! integer "$concurrency" || ((concurrency < 1 || concurrency > 12)); then echo "invalid --concurrency" >&2; exit 2; fi
 if ! integer "$failed_days" || ((failed_days < 1 || failed_days > 30)); then echo "invalid --failed-days" >&2; exit 2; fi
@@ -206,6 +213,48 @@ else
   export GH_ENTERPRISE_TOKEN="$credential_token"
 fi
 unset credential_token
+
+# One description of a workflow run, shared by the full scan and by checks of
+# individual runs, so both agree on failures and on which run replaces another.
+# shellcheck disable=SC2089 # jq source, passed quoted as one argument
+run_defs='
+  def comparison_key($repo):
+    if ([.workflow_id, .head_repository.id, .run_number] | all(type == "number" and . > 0 and . == floor)) and
+       ([.head_branch, .event] | all(type == "string" and length > 0))
+    then [$repo, .workflow_id, .head_repository.id, .head_branch, .event] | @json
+    else null end;
+  def run_row($repo):
+    {id,repository:$repo,name:(.name // .display_title // "Workflow"),title:(.display_title // ""),
+     status:(.status // ""),conclusion:(.conclusion // ""),event:(.event // ""),branch:(.head_branch // ""),
+     url:(.html_url // ""),createdAt:(.created_at // ""),updatedAt:(.updated_at // ""),
+     actor:(.triggering_actor.login // .actor.login // ""),
+     comparisonKey:comparison_key($repo),runNumber:.run_number,runAttempt:(.run_attempt // 0)};
+  def failed_run: .conclusion | IN("failure", "timed_out", "action_required", "startup_failure");
+  def dismissal_key:
+    if ([.id, .runAttempt] | all(type == "number" and . > 0 and . == floor))
+    then "run:\(.id):\(.runAttempt)" else "" end;
+'
+
+# Follow known runs without the refresh lock or cache. Runs that cannot be read
+# are left out, so the caller keeps what it already shows.
+if ((${#check_runs[@]} > 0)); then
+  rate_limited=false
+  runs=""
+  for check in "${check_runs[@]}"; do
+    repo=${check% *}
+    if response=$(gh api -H 'Accept: application/vnd.github+json' "/repos/$repo/actions/runs/${check#* }" 2>&1); then
+      runs+=$(jq -c --arg repo "$repo" "$run_defs"'
+        select((.id | type == "number") and (.status | type == "string")) | run_row($repo) |
+        .failed = (.status == "completed" and failed_run) | .dismissalKey = dismissal_key
+      ' <<<"$response" 2>/dev/null)$'\n'
+    elif [[ ${response,,} == *"rate limit"* || $response == *"HTTP 429"* ]]; then
+      rate_limited=true
+      break
+    fi
+  done
+  jq -s --argjson limited "$rate_limited" '{schemaVersion:1,runs:.,rateLimited:$limited}' <<<"$runs"
+  exit 0
+fi
 
 # FileView watches the parent directory when the account has no saved file yet.
 # Failure to prepare local state must not prevent the GitHub dashboard loading.
@@ -618,40 +667,31 @@ if [[ $action_scan != off && $(jq 'length' "$tmp/repos.json") -gt 0 ]]; then
       if ! gh api --paginate -H 'Accept: application/vnd.github+json' "/repos/$repo/actions/runs?status=$status&per_page=100" >>"$prefix.active.pages" 2>>"$prefix.err"; then failed=true; fi
     done
     if ! gh api --paginate -H 'Accept: application/vnd.github+json' "/repos/$repo/actions/runs?status=completed&created=%3E%3D$cutoff_date&per_page=100" >"$prefix.completed.pages" 2>>"$prefix.err"; then failed=true; fi
-    jq -s --arg repo "$repo" '[.[]|.workflow_runs[]?|select(.status=="in_progress" or .status=="queued" or .status=="waiting" or .status=="requested" or .status=="pending")|{id,repository:$repo,name:(.name // .display_title // "Workflow"),title:(.display_title // ""),status:(.status // ""),conclusion:(.conclusion // ""),event:(.event // ""),branch:(.head_branch // ""),url:(.html_url // ""),createdAt:(.created_at // ""),updatedAt:(.updated_at // "")}]|unique_by(.id)' "$prefix.active.pages" >"$prefix.active.json" 2>/dev/null || printf '[]\n' >"$prefix.active.json"
-    jq -s --arg repo "$repo" '
-      def comparison_key:
-        if ([.workflow_id, .head_repository.id, .run_number] | all(type == "number" and . > 0 and . == floor)) and
-           ([.head_branch, .event] | all(type == "string" and length > 0))
-        then [$repo, .workflow_id, .head_repository.id, .head_branch, .event] | @json
-        else null end;
-      [.[] | .workflow_runs[]? | select(.status == "completed") |
-        {id,repository:$repo,name:(.name // .display_title // "Workflow"),title:(.display_title // ""),
-         status:.status,conclusion:(.conclusion // ""),event:(.event // ""),branch:(.head_branch // ""),
-         url:(.html_url // ""),createdAt:(.created_at // ""),updatedAt:(.updated_at // ""),
-         comparisonKey:comparison_key,runNumber:.run_number,runAttempt:(.run_attempt // 0)}]
+    jq -s --arg repo "$repo" "$run_defs"'
+      [.[] | .workflow_runs[]? | select(.status | IN("in_progress", "queued", "waiting", "requested", "pending")) | run_row($repo)]
+      | unique_by(.id)
+    ' "$prefix.active.pages" >"$prefix.active.json" 2>/dev/null || printf '[]\n' >"$prefix.active.json"
+    jq -s --arg repo "$repo" "$run_defs"'
+      [.[] | .workflow_runs[]? | select(.status == "completed") | run_row($repo)]
       | group_by(.id) | map(max_by([.runAttempt, .updatedAt]))
     ' "$prefix.completed.pages" >"$prefix.completed.json" 2>/dev/null || printf '[]\n' >"$prefix.completed.json"
     if [[ $failed == true ]]; then api_error "actions $repo" "$prefix.err"; fi
   }
-  export tmp warnings cutoff_date; export -f scan_one api_error error_detail
+  # shellcheck disable=SC2090
+  export tmp warnings cutoff_date run_defs; export -f scan_one api_error error_detail
   # `$1` is expanded by each child shell, not this parent.
   # shellcheck disable=SC2016
   xargs -r -P "$concurrency" -I{} bash -c 'scan_one "$1"' _ {} <"$tmp/scan-repos"
   jq -s 'add // []|unique_by(.id)|sort_by(.createdAt)|reverse' "$tmp"/action-*.active.json >"$tmp/actions.json" 2>/dev/null || printf '[]\n' >"$tmp/actions.json"
   # Completed pages already include successes. Compare run numbers, not update
   # times: retrying an older run does not put it after a newer failed run.
-  jq -s --argjson cutoff "$cutoff_epoch" --argjson limit "$failed_limit" '
+  jq -s --argjson cutoff "$cutoff_epoch" --argjson limit "$failed_limit" "$run_defs"'
     (add // []) as $runs |
     (reduce ($runs[] | select(.conclusion == "success" and .comparisonKey != null)) as $run
       ({}; .[$run.comparisonKey] |= ([. // 0, $run.runNumber] | max))) as $successes |
-    [$runs[] | select((.conclusion == "failure" or .conclusion == "timed_out" or
-                     .conclusion == "action_required" or .conclusion == "startup_failure") and
-                     ((.createdAt | fromdateiso8601) >= $cutoff))] as $failures |
+    [$runs[] | select(failed_run and ((.createdAt | fromdateiso8601) >= $cutoff))] as $failures |
     [$failures[] | select(.comparisonKey == null or ($successes[.comparisonKey] // 0) <= .runNumber) |
-      .dismissalKey = (if ([.id, .runAttempt] | all(type == "number" and . > 0 and . == floor))
-                       then "run:\(.id):\(.runAttempt)" else "" end) |
-      del(.comparisonKey, .runNumber, .runAttempt)] as $unresolved |
+      .dismissalKey = dismissal_key] as $unresolved |
     {runs:($unresolved | sort_by(.updatedAt) | reverse | .[:$limit]),
      hidden:(($failures | length) - ($unresolved | length))}
   ' "$tmp"/action-*.completed.json >"$tmp/failed.json" 2>/dev/null || printf '{"runs":[],"hidden":0}\n' >"$tmp/failed.json"

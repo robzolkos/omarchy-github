@@ -41,6 +41,15 @@ Panel {
     { value: "Owned", label: "Owned repositories" },
     { value: "Owned and organizations", label: "Owned and organizations" }
   ]
+  readonly property var iconAlertLevelOptions: [
+    { value: "Anything new", label: "Anything new" },
+    { value: "Only failures", label: "Only failures, dot for waiting items" }
+  ]
+  readonly property var runningAnimationOptions: [
+    { value: "Off", label: "Off" },
+    { value: "Runs I started", label: "Runs I started" },
+    { value: "Any run", label: "Any run" }
+  ]
   readonly property var refreshIntervalOptions: [
     { value: "300", label: "Every 5 minutes" },
     { value: "600", label: "Every 10 minutes" },
@@ -202,6 +211,13 @@ Panel {
     return value === undefined || value === null ? fallback : value
   }
 
+  readonly property bool onlyFailures: github.iconAlertLevel === "Only failures"
+  function alertSummary() {
+    if (!onlyFailures) return ""
+    return (github.brokenCount > 0 ? github.brokenCount + " failing · " : "")
+      + (github.approvalRunCount > 0 ? github.approvalRunCount + " awaiting approval · " : "")
+  }
+
   function checkLabel(checks) {
     if (checks === "SUCCESS") return "checks passing"
     if (checks === "ERROR") return "checks errored"
@@ -241,6 +257,8 @@ Panel {
     repositoryScopeDropdown.close()
     refreshIntervalDropdown.close()
     contributionsPositionDropdown.close()
+    iconAlertLevelDropdown.close()
+    runningAnimationDropdown.close()
     if (sortPicker) sortPicker.close()
     pageFlip.restart()
   }
@@ -356,6 +374,7 @@ Panel {
     notifications: github.notifications
     failingPullRequests: github.failingPullRequests
     failedRuns: github.visibleFailedActions
+    reviewRequests: github.reviewRequests
   }
 
   AgentHandoff {
@@ -384,6 +403,16 @@ Panel {
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton || buttonCode === Qt.MiddleButton) github.refresh()
       else root.toggle()
+    }
+
+    BarStatus {
+      objectName: "githubBarStatus"
+      anchors.fill: parent
+      waiting: github.waiting
+      running: github.running
+      dotColor: Commons.Color.accent
+      // The icon's own colour, so the arc never merges with the dot it passes.
+      arcColor: github.alarming ? root.urgent : button.foreground
     }
   }
 
@@ -489,12 +518,13 @@ Panel {
           PanelHero {
             width: parent.width
             title: github.login !== "" ? "GitHub · " + github.login : "GitHub"
-            // Mirrors every term of the alarming state, so the summary always
-            // explains why the bar icon is lit. A refresh must not replace this
+            // Mirrors every term of the alarming and waiting states, so the summary
+            // always explains the bar icon. Only failures leads with what is wrong,
+            // because a long line is cut at the end. A refresh must not replace this
             // line; in-flight work is the spinner beside the gear.
             meta: github.state === "ready" ?
-              github.unreadCount + " unread · " + github.reviewRequests.length + " reviews · " + github.actionCount + " active actions"
-                + (github.failingPullRequestCount > 0 ? " · " + github.failingPullRequestCount + " failing" : "") : root.statusMessage()
+              root.alertSummary() + github.unreadCount + " unread · " + github.reviewRequests.length + " reviews · " + github.actionCount + " active actions"
+                + (!root.onlyFailures && github.failingPullRequestCount > 0 ? " · " + github.failingPullRequestCount + " failing" : "") : root.statusMessage()
             foreground: root.foreground
             fontFamily: root.fontFamily
             // The hero reserves the trailing space and centres the control
@@ -1094,6 +1124,60 @@ Panel {
               }
             }
 
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                text: "LIGHT THE BAR ICON FOR"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+
+              Dropdown {
+                id: iconAlertLevelDropdown
+                width: parent.width
+                showLabel: false
+                options: root.iconAlertLevelOptions
+                foreground: root.foreground
+                background: Commons.Color.popups.background
+                accent: Commons.Color.accent
+                fontFamily: root.fontFamily
+                onChanged: function(value) { root.persistSettings({ iconAlertLevel: value }) }
+
+                Binding on value { value: github.iconAlertLevel }
+              }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                text: "ANIMATE WHILE WORKFLOWS RUN"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+
+              Dropdown {
+                id: runningAnimationDropdown
+                width: parent.width
+                showLabel: false
+                options: root.runningAnimationOptions
+                foreground: root.foreground
+                background: Commons.Color.popups.background
+                accent: Commons.Color.accent
+                fontFamily: root.fontFamily
+                onChanged: function(value) { root.persistSettings({ runningAnimation: value }) }
+
+                Binding on value { value: github.runningAnimation }
+              }
+            }
+
             PanelSeparator {
               width: parent.width
               foreground: root.foreground
@@ -1102,7 +1186,7 @@ Panel {
             Toggle {
               width: parent.width
               label: "Keep the bar icon unlit"
-              description: "Leave the Octocat dim even when notifications, reviews, or failing actions are waiting."
+              description: "Never light the Octocat, add a dot, or animate it."
               checked: github.iconAlwaysUnlit
               foreground: root.foreground
               accent: Commons.Color.accent
