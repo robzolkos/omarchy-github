@@ -174,6 +174,13 @@ if [[ $endpoint == /search/issues\?q=is%3Aopen+is%3Aissue* ]]; then
 JSON
   exit 0
 fi
+case $endpoint in
+  /repos/octocat/hello/actions/runs/21)
+    printf '%s\n' '{"id":21,"run_attempt":2,"name":"CI","status":"completed","conclusion":"failure","updated_at":"2026-01-01T00:05:00Z","actor":{"login":"octocat"},"triggering_actor":{"login":"friend"}}'; exit 0 ;;
+  /repos/octocat/hello/actions/runs/22) printf '%s\n' '{"id":22,"run_attempt":1,"status":"in_progress","conclusion":null}'; exit 0 ;;
+  /repos/octocat/hello/actions/runs/23) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  /repos/octocat/hello/actions/runs/24) echo 'gh: API rate limit exceeded (HTTP 403)' >&2; exit 1 ;;
+esac
 if [[ $endpoint == /repos/octocat/hello/actions/runs* ]]; then
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   if [[ $endpoint == *status=queued* ]]; then
@@ -190,7 +197,7 @@ JSON
     fi
     jq -n --arg now "$now" '{workflow_runs:[range(100)|{id:(2000+.),name:"Passed",status:"completed",conclusion:"success",created_at:$now,updated_at:$now}]}'
     cat <<JSON
-{"workflow_runs":[{"id":11,"run_attempt":1,"name":"Test","status":"completed","conclusion":"failure","head_branch":"main","html_url":"https://github.com/octocat/hello/actions/runs/11","created_at":"$now","updated_at":"$now"}]}
+{"workflow_runs":[{"id":11,"run_attempt":1,"triggering_actor":{"login":"friend"},"name":"Test","status":"completed","conclusion":"failure","head_branch":"main","html_url":"https://github.com/octocat/hello/actions/runs/11","created_at":"$now","updated_at":"$now"}]}
 JSON
   else
     printf '%s\n' '{"workflow_runs":[]}'
@@ -211,7 +218,7 @@ assert_jq '.notifications|length == 2 and .[0].url == "https://github.com/octoca
 assert_jq '.reviewRequests|length == 1 and .[0].repository == "octocat/hello"' "$out" "review requests"
 assert_jq '(.assignedIssues|length == 1) and (.assignedIssues[0].url|endswith("/issues/8"))' "$out" "assigned issues"
 assert_jq '(.actions|length == 1) and (.failedActions|length == 1)' "$out" "active and failed actions separated"
-assert_jq '.accountId == "123" and .failedActions[0].dismissalKey == "run:11:1" and .myPullRequests[0].dismissalKey == "pr:PR_7:0123456789abcdef0123456789abcdef01234567"' "$out" "failure dismissal identities come from the account, run attempt, and PR head"
+assert_jq '.accountId == "123" and .failedActions[0].dismissalKey == "run:11:1" and .failedActions[0].actor == "friend" and .myPullRequests[0].dismissalKey == "pr:PR_7:0123456789abcdef0123456789abcdef01234567"' "$out" "failure dismissal identities come from the account, run attempt, and PR head"
 assert_jq '.repositoryScope == "owned"' "$out" "default repository scope reported"
 assert_jq '.rateLimit.remaining == 4999 and (.warnings|length) == 0' "$out" "rate limit and warnings"
 assert_jq '(.contributions.total == 14) and (.contributions.days|length == 14)' "$out" "contribution calendar comes from the signed-in GraphQL calendar"
@@ -379,6 +386,18 @@ if PATH="$sandbox:$PATH" "$HELPER" --dismiss-failure ../123 run:11:1 2>/dev/null
 if PATH="$sandbox:$PATH" "$HELPER" --dismiss-failure 123 pr:PR_7:invalid 2>/dev/null; then fail "invalid dismissal key accepted"; fi
 if XDG_STATE_HOME="$store/dismissed-123.json" PATH="$sandbox:$PATH" "$HELPER" --dismiss-failure 123 run:12:1 2>/dev/null; then fail "unwritable dismissal state reported success"; fi
 [[ ! -s $GH_TEST_LOG ]] || fail "local dismissal made a GitHub API call"
+
+# Individual run checks skip unreadable runs and stop at a rate limit.
+for args in "octocat/hello nope" "octocat 1" "octocat/.. 1" "octocat/hello/x 1"; do
+  # shellcheck disable=SC2086
+  if PATH="$sandbox:$PATH" "$HELPER" --check-run $args >/dev/null 2>&1; then fail "invalid run check accepted: $args"; fi
+done
+checked=$(PATH="$sandbox:$PATH" "$HELPER" --check-run octocat/hello 23 --check-run octocat/hello 21 --check-run octocat/hello 22)
+assert_jq '.rateLimited == false and ([.runs[].id] == [21,22])' "$checked" "run checks skip unreadable runs"
+assert_jq '.runs[0] | .repository == "octocat/hello" and .conclusion == "failure" and .failed and .actor == "friend" and .dismissalKey == "run:21:2"' "$checked" "a finished run carries its actor and dismissal key"
+assert_jq '.runs[1] | .status == "in_progress" and (.failed | not)' "$checked" "an active run is not a failure"
+checked=$(PATH="$sandbox:$PATH" "$HELPER" --check-run octocat/hello 24 --check-run octocat/hello 22)
+assert_jq '.rateLimited and .runs == []' "$checked" "run checks stop at a rate limit"
 
 mkdir "$sandbox/failbin"
 cat >"$sandbox/failbin/mktemp" <<'SH'

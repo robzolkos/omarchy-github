@@ -34,7 +34,7 @@ assert_contains $'actionText: "Mark all read"\n            actionBusyText: "Mark
   "notification bulk action is not disabled while its displayed snapshot is refreshing"
 assert_not_contains 'Refreshing dashboard' \
   "a ready summary is still replaced by Refreshing dashboard while a fetch runs"
-assert_contains $'meta: github.state === "ready" ?\n              github.unreadCount + " unread · " + github.reviewRequests.length + " reviews · " + github.actionCount + " active actions"\n                + (github.failingPullRequestCount > 0 ? " · " + github.failingPullRequestCount + " failing" : "") : root.statusMessage()' \
+assert_contains $'meta: github.state === "ready" ?\n              root.alertSummary() + github.unreadCount + " unread · " + github.reviewRequests.length + " reviews · " + github.actionCount + " active actions"\n                + (!root.onlyFailures && github.failingPullRequestCount > 0 ? " · " + github.failingPullRequestCount + " failing" : "") : root.statusMessage()' \
   "the hero summary is still gated on loading rather than the last ready snapshot"
 assert_contains $'width: Style.space(22)\n                  height: Style.space(22)\n                  opacity: github.loading ? 1 : 0' \
   "the refresh spinner still collapses and shifts the gear"
@@ -93,7 +93,7 @@ assert_contains 'visible: root.settingsOpen' \
   "the settings page is always visible"
 assert_contains $'pageFlip.stop()\n      settingsOpen = false' \
   "closing the panel leaves it on the settings page"
-assert_contains $'linkBehaviorDropdown.close()\n    repositoryScopeDropdown.close()\n    refreshIntervalDropdown.close()\n    contributionsPositionDropdown.close()\n    if (sortPicker) sortPicker.close()' \
+assert_contains $'linkBehaviorDropdown.close()\n    repositoryScopeDropdown.close()\n    refreshIntervalDropdown.close()\n    contributionsPositionDropdown.close()\n    iconAlertLevelDropdown.close()\n    failedRunAlertsDropdown.close()\n    runningAnimationDropdown.close()\n    if (sortPicker) sortPicker.close()' \
   "leaving settings does not close every settings dropdown"
 assert_contains $'id: readActionStrip\n      visible: linkRow.showReadAction || linkRow.showDismissAction\n      anchors.right: parent.right\n      anchors.top: parent.top\n      anchors.bottom: parent.bottom\n      width: Style.space(32)' \
   "notification read target does not fill the row height at its right edge"

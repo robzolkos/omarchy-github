@@ -51,6 +51,7 @@ Item {
         markingAllNotifications = false;
         markingAllNotificationIds = [];
         notificationActionStatus = "";
+        runUpdates = {};
         apply('{"state":"loading","message":"Loading GitHub…"}');
         Qt.callLater(root.automaticRefresh);
     }
@@ -115,10 +116,46 @@ Item {
     // An unrecognised value falls back to the web app window rather than the
     // browser, so a stale entry cannot silently revert the default behaviour.
     readonly property string linkBehavior: String(setting("linkBehavior", "Web app window")).toLowerCase() === "browser tab" ? "Browser tab" : "Web app window"
-    readonly property bool alarming: !iconAlwaysUnlit && (unreadCount > 0 || actionCount > 0 || reviewRequests.length > 0 || failingPullRequestCount > 0)
+    // Matched exactly, so an unrecognised value keeps the original behaviour.
+    readonly property string iconAlertLevel: String(setting("iconAlertLevel", "Anything new")).toLowerCase() === "only failures" ? "Only failures" : "Anything new"
+    readonly property string runningAnimation: {
+        var value = String(setting("runningAnimation", "Off")).toLowerCase();
+        if (value === "runs i started") return "Runs I started";
+        if (value === "any run") return "Any run";
+        return "Off";
+    }
+    readonly property string failedRunAlerts: String(setting("failedRunAlerts", "Any run")).toLowerCase() === "runs i started" ? "Runs I started" : "Any run"
+    // A run held for approval is listed with the failures, but it is waiting on
+    // someone rather than broken.
+    readonly property int approvalRunCount: visibleFailedActions.filter(function(item) { return item.conclusion === "action_required"; }).length
+    readonly property int brokenCount: failingPullRequestCount + visibleFailedActions.filter(function(item) {
+        return item.conclusion !== "action_required" && (failedRunAlerts === "Any run" || root.startedByMe(item));
+    }).length
+    readonly property bool alarming: !iconAlwaysUnlit && (iconAlertLevel === "Only failures" ? brokenCount > 0
+        : unreadCount > 0 || actionCount > 0 || reviewRequests.length > 0 || failingPullRequestCount > 0)
+    // The quieter second level, for things that need a person but are not broken.
+    readonly property bool waiting: !iconAlwaysUnlit && iconAlertLevel === "Only failures" && !alarming
+        && (unreadCount > 0 || reviewRequests.length > 0 || approvalRunCount > 0)
+
+    readonly property bool tracksRuns: !iconAlwaysUnlit && runningAnimation !== "Off" && state === "ready" && !runChecksPaused
+    readonly property var trackedRuns: !tracksRuns ? [] : actions.filter(function(item) {
+        // Pending and waiting runs can sit for days behind an approval.
+        return (item.status === "in_progress" || item.status === "queued")
+            && (runningAnimation === "Any run" || root.startedByMe(item));
+    })
+    readonly property bool running: trackedRuns.some(function(item) { return item.status === "in_progress"; })
+    // Latest individually checked state by run ID. Kept across refreshes because
+    // an automatic refresh may replay a cached dashboard older than the check.
+    property var runUpdates: ({})
+    property bool runChecksPaused: false
+    readonly property int runCheckLimit: 10
 
     // StatusCheckRollup groupings live here so the alarming count, the row label
     // and the row glyph cannot drift apart when a state is reclassified.
+    function startedByMe(run) {
+        return login !== "" && run.actor === login;
+    }
+
     function isBrokenCheck(checks) {
         var value = String(checks || "");
         return value === "FAILURE" || value === "ERROR";
@@ -134,6 +171,75 @@ Item {
     function isFailureDismissed(key) { return failureDismissals.contains(key); }
     function canDismissFailure(key) { return failureDismissals.canDismiss(key); }
     function dismissFailure(key) { return failureDismissals.dismiss(key); }
+
+    // Replaces rows with newer individually checked states. A finished run
+    // leaves the active list. A failure joins the failed list, and a success
+    // clears earlier failures of the same workflow, as a full refresh would.
+    function mergeRunUpdates() {
+        var active = [];
+        var failed = failedActions.slice();
+        var passed = [];
+        var changed = false;
+        for (var i = 0; i < actions.length; i++) {
+            var run = actions[i];
+            var update = runUpdates[String(run.id)];
+            if (!update || String(update.updatedAt) < String(run.updatedAt)) {
+                active.push(run);
+                continue;
+            }
+            // Leave the lists alone when nothing moved, so an open panel does
+            // not rebuild its rows every minute.
+            if (update.status !== run.status)
+                changed = true;
+            if (update.status !== "completed")
+                active.push(update);
+            else if (update.conclusion === "success" && update.comparisonKey)
+                passed.push(update);
+            else if (update.failed === true && !failed.some(function(item) { return item.id === update.id; }))
+                failed.unshift(update);
+        }
+        if (!changed)
+            return ;
+
+        actions = active;
+        failedActions = failed.filter(function(item) {
+            return !passed.some(function(run) { return run.comparisonKey === item.comparisonKey && run.runNumber > item.runNumber; });
+        });
+    }
+
+    function checkRuns() {
+        if (runCheckProcess.running || fetchProcess.running || trackedRuns.length === 0)
+            return ;
+
+        // Runs in progress first: a long queue must not leave the arc turning
+        // for a run that has already finished.
+        var runs = trackedRuns.filter(function(item) { return item.status === "in_progress"; })
+            .concat(trackedRuns.filter(function(item) { return item.status !== "in_progress"; })).slice(0, runCheckLimit);
+        var argv = helperCommand();
+        for (var i = 0; i < runs.length; i++)
+            argv = argv.concat(["--check-run", String(runs[i].repository), String(runs[i].id)]);
+        runCheckProcess.command = argv;
+        runCheckProcess.generation = hostGeneration;
+        runCheckProcess.running = true;
+    }
+
+    function applyRunChecks(raw) {
+        var data = null;
+        try {
+            data = JSON.parse(String(raw || ""));
+        } catch (error) {
+        }
+        if (!data || !Array.isArray(data.runs))
+            return ;
+
+        // Leave a limited API alone until the next full refresh succeeds.
+        runChecksPaused = data.rateLimited === true;
+        var updates = copyMap(runUpdates);
+        for (var i = 0; i < data.runs.length; i++)
+            updates[String(data.runs[i].id)] = data.runs[i];
+        runUpdates = updates;
+        mergeRunUpdates();
+    }
 
     function isRunningCheck(checks) {
         var value = String(checks || "");
@@ -406,6 +512,8 @@ Item {
                 if (previousAccount === accountId)
                     failureDismissals.reload();
                 fetchedRepositoryScope = String(data.repositoryScope || "owned");
+                if (fetchedAt !== String(data.fetchedAt || ""))
+                    runChecksPaused = false;
                 fetchedAt = String(data.fetchedAt || "");
                 notifications = visibleNotifications(data.notifications);
                 notificationsRevision++;
@@ -415,6 +523,13 @@ Item {
                 myPullRequestsTotal = Number(data.myPullRequestsTotal) || myPullRequests.length;
                 actions = Array.isArray(data.actions) ? data.actions : [];
                 failedActions = Array.isArray(data.failedActions) ? data.failedActions : [];
+                var updates = {};
+                for (var i = 0; i < actions.length; i++) {
+                    var runId = String(actions[i].id);
+                    if (runUpdates[runId]) updates[runId] = runUpdates[runId];
+                }
+                runUpdates = updates;
+                mergeRunUpdates();
                 hiddenFailedActionsCount = Number.isInteger(data.hiddenFailedActionsCount) && data.hiddenFailedActionsCount > 0 ? data.hiddenFailedActionsCount : 0;
                 repositories = Array.isArray(data.repositories) ? data.repositories : [];
                 contributions = data.contributions && Array.isArray(data.contributions.days) ? data.contributions : {total: 0, days: []};
@@ -530,6 +645,35 @@ Item {
         repeat: true
         running: root.settingsReady
         onTriggered: root.automaticRefresh()
+    }
+
+    // A full refresh costs six requests per repository, too many to repeat every
+    // minute. Following a known run to its end costs one.
+    Timer {
+        objectName: "githubRunCheckTimer"
+        interval: 60000
+        repeat: true
+        running: root.trackedRuns.length > 0
+        onTriggered: root.checkRuns()
+    }
+
+    Process {
+        id: runCheckProcess
+        property int generation: 0
+
+        running: false
+        command: []
+        onExited: function(exitCode) {
+            if (generation === root.hostGeneration)
+                root.applyRunChecks(runCheckOutput.text);
+        }
+
+        stdout: StdioCollector {
+            id: runCheckOutput
+
+            waitForEnd: true
+        }
+
     }
 
     Timer {

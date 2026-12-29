@@ -35,6 +35,9 @@
       "actionScanConcurrency": 6,
       "failedActionDays": 7,
       "failedActionLimit": 20,
+      "iconAlertLevel": "Anything new",
+      "failedRunAlerts": "Any run",
+      "runningAnimation": "Off",
       "iconAlwaysUnlit": false
     },
     "schema": [
@@ -54,7 +57,10 @@
       { "key": "actionScanConcurrency", "type": "integer", "label": "Actions scan concurrency", "min": 1, "max": 12, "step": 1, "defaultValue": 6 },
       { "key": "failedActionDays", "type": "integer", "label": "Failed Actions window (days)", "min": 1, "max": 30, "step": 1, "defaultValue": 7 },
       { "key": "failedActionLimit", "type": "integer", "label": "Maximum failed Actions", "min": 1, "max": 100, "step": 5, "defaultValue": 20 },
-      { "key": "iconAlwaysUnlit", "type": "boolean", "label": "Keep the bar icon unlit", "defaultValue": false, "description": "Keep the bar icon unlit regardless of unread notifications, active actions, review requests, or failing PR checks. Counts and rows still populate the panel as usual." }
+      { "key": "iconAlertLevel", "type": "enum", "label": "Light the bar icon for", "options": ["Anything new", "Only failures"], "defaultValue": "Anything new", "description": "Anything new lights the icon for unread notifications, review requests, active actions, and failing PR checks. Only failures lights it for failed workflow runs and failing checks on your non-draft PRs, and shows a small dot for unread notifications, review requests, and runs awaiting approval." },
+      { "key": "failedRunAlerts", "type": "enum", "label": "Alert on failed runs", "options": ["Any run", "Runs I started"], "defaultValue": "Any run", "description": "With Only failures, choose whose failed workflow runs light the icon. Other failed runs stay listed in the panel, and failing checks on your own PRs always light it." },
+      { "key": "runningAnimation", "type": "enum", "label": "Animate while workflows run", "options": ["Off", "Runs I started", "Any run"], "defaultValue": "Off", "description": "Circle the bar icon while a scanned workflow is in progress. Active runs are checked once a minute, up to 10 at a time; new runs are found by the normal refresh." },
+      { "key": "iconAlwaysUnlit", "type": "boolean", "label": "Keep the bar icon unlit", "defaultValue": false, "description": "Never light the bar icon, add a dot, or animate it, regardless of the settings above. Counts and rows still populate the panel as usual." }
     ]
   }
 }

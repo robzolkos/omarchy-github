@@ -14,8 +14,9 @@ Item {
   property var notifications: []
   property var failingPullRequests: []
   property var failedRuns: []
+  property var reviewRequests: []
   readonly property int rowLimit: 5
-  readonly property int count: notifications.length + failingPullRequests.length + failedRuns.length
+  readonly property int count: notifications.length + failingPullRequests.length + failedRuns.length + reviewRequests.length
   readonly property var rows: previewRows()
   readonly property string text: previewText()
   readonly property real lineWidth: Screen.width > 0
@@ -43,7 +44,8 @@ Item {
     var groups = [
       { kind: "notification", items: notifications },
       { kind: "pull", items: failingPullRequests },
-      { kind: "workflow", items: failedRuns }
+      { kind: "workflow", items: failedRuns },
+      { kind: "review", items: reviewRequests }
     ]
     var result = []
     // Give each kind a turn so a full inbox can't crowd failures out of sight.
@@ -79,19 +81,23 @@ Item {
     }
     if (row.kind === "notification") return translate("hover.notification", "Notification · %1").arg(label)
     if (row.kind === "pull") return translate("hover.pull", "PR check · %1").arg(label)
+    if (row.kind === "review") return translate("hover.review", "Review request · %1").arg(label)
     return translate("hover.workflow", "Workflow · %1").arg(label)
   }
 
   function previewText() {
     if (!available) return elide(translate("hover.unavailable", "Open GitHub to check dashboard status"))
-    var heading = count > 0 ? headingFor(count) : translate("hover.empty", "No unread notifications or tracked failures")
+    var heading = count > 0 ? headingFor(count) : translate("hover.empty", "No unread notifications, review requests, or tracked failures")
     if (stale) heading = translate("hover.cached", "Cached · %1").arg(heading)
     if (count === 0) return elide(heading)
     var lines = [elide(heading)]
     for (var i = 0; i < rows.length; i++) lines.push(elide(rowText(rows[i])))
     if (count > rows.length) lines.push(elide(translate("hover.more", "+%1 more").arg(number(count - rows.length))))
-    lines.push("", elide(translate("hover.totals", "Unread: %1 · Red PRs: %2 · Failed runs: %3")
-      .arg(number(notifications.length)).arg(number(failingPullRequests.length)).arg(number(failedRuns.length))))
+    // Two lines, because all four totals do not fit the tooltip's width.
+    lines.push("", elide(translate("hover.waitingTotals", "Unread: %1 · Reviews: %2")
+      .arg(number(notifications.length)).arg(number(reviewRequests.length))))
+    lines.push(elide(translate("hover.failureTotals", "Red PRs: %1 · Failed runs: %2")
+      .arg(number(failingPullRequests.length)).arg(number(failedRuns.length))))
     return lines.join("\n")
   }
 }
