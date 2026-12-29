@@ -95,7 +95,7 @@ Item {
     readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", 900, 60, 3600)
     readonly property bool includeArchived: boolSetting("includeArchived", false)
     readonly property bool includeForks: boolSetting("includeForks", false)
-    readonly property string repositoryPolicy: [repositoryMode(), includeArchived, includeForks].join(":")
+    readonly property string repositoryPolicy: [repositoryMode(), repositoryLimit(), includeArchived, includeForks].join(":")
     onRepositoryPolicyChanged: {
         // The helper invalidates a cache from a different policy. Coalesce a
         // settings update's binding changes before starting the refresh.
@@ -275,6 +275,14 @@ Item {
         return String(setting("repositoryScope", "Owned")).toLowerCase() === "owned and organizations" ? "organizations" : "owned";
     }
 
+    // Any whole number works from the command line, not only the listed choices.
+    function repositoryLimit() {
+        if (String(setting("repositoryLimit", "100")).toLowerCase() === "all")
+            return "all";
+
+        return String(intSetting("repositoryLimit", 100, 1, 5000));
+    }
+
     function actionMode() {
         var value = String(setting("actionScanBehavior", "Recent repositories")).toLowerCase();
         if (value === "off")
@@ -295,7 +303,7 @@ Item {
     }
 
     function command(automatic) {
-        var argv = helperCommand().concat(["--include-archived", includeArchived ? "true" : "false", "--include-forks", includeForks ? "true" : "false", "--repository-scope", repositoryMode(), "--include-archived-reviews", boolSetting("includeArchivedReviewRequests", false) ? "true" : "false", "--include-draft-reviews", boolSetting("includeDraftReviewRequests", false) ? "true" : "false", "--include-contributions", includeContributions ? "true" : "false", "--action-scan", actionMode(), "--action-repo-limit", String(intSetting("actionScanRepoLimit", 15, 5, 200)), "--concurrency", String(intSetting("actionScanConcurrency", 6, 1, 12)), "--failed-days", String(intSetting("failedActionDays", 7, 1, 30)), "--failed-limit", String(intSetting("failedActionLimit", 20, 1, 100))]);
+        var argv = helperCommand().concat(["--include-archived", includeArchived ? "true" : "false", "--include-forks", includeForks ? "true" : "false", "--repository-scope", repositoryMode(), "--repository-limit", repositoryLimit(), "--include-archived-reviews", boolSetting("includeArchivedReviewRequests", false) ? "true" : "false", "--include-draft-reviews", boolSetting("includeDraftReviewRequests", false) ? "true" : "false", "--include-contributions", includeContributions ? "true" : "false", "--action-scan", actionMode(), "--action-repo-limit", String(intSetting("actionScanRepoLimit", 15, 5, 200)), "--concurrency", String(intSetting("actionScanConcurrency", 6, 1, 12)), "--failed-days", String(intSetting("failedActionDays", 7, 1, 30)), "--failed-limit", String(intSetting("failedActionLimit", 20, 1, 100))]);
         if (automatic)
             argv = argv.concat(["--automatic", "--refresh-interval", String(refreshIntervalSec)]);
         return argv;

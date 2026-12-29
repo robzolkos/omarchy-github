@@ -152,7 +152,7 @@ Use the filter chips to show all repositories or only repositories with a non-ze
 
 ## Settings
 
-The everyday options — **Open links**, **Repository scope**, **Refresh interval**, **Light the bar icon for**, **Alert on failed runs**, **Animate while workflows run**, and the archived, forked, and unlit-icon toggles — are also editable in the panel itself through the gear button in the header. Changes are written to the widget's entry in `shell.json` and apply immediately. The remaining options stay in Omarchy's bar widget settings.
+The everyday options — **Open links**, **Repository scope**, **Repositories to load**, **Refresh interval**, **Light the bar icon for**, **Alert on failed runs**, **Animate while workflows run**, and the archived, forked, and unlit-icon toggles — are also editable in the panel itself through the gear button in the header. Changes are written to the widget's entry in `shell.json` and apply immediately. The remaining options stay in Omarchy's bar widget settings.
 
 Configure the widget through Omarchy's bar widget settings. Existing installations retain the narrower repository scope and bounded Actions scan:
 
@@ -166,6 +166,7 @@ Configure the widget through Omarchy's bar widget settings. Existing installatio
 | Include contribution calendar | **On** |
 | Calendar position | **Top** |
 | Repository scope | **Owned** |
+| Repositories to load | 100 |
 | Include review requests and issues from archived repositories | Off |
 | Include review requests on drafts | Off |
 | Maximum displayed repositories | 25 |
@@ -195,6 +196,14 @@ omarchy bar set robzolkos.github githubUrl "https://github.example.com"
 Non-default hosts use the login stored for that host rather than ambient token variables. Each host has separate dashboard cache and local dismissal state. If you try Enterprise, let us know your server type and version and whether sign-in, opening links, and switching back to GitHub.com work. Please don't share tokens or private logs.
 
 **Repository scope** controls both the repository dashboard and the candidate repositories for Actions scanning. **Owned and organizations** is opt-in. With the default **Recent repositories** scan, Actions requests remain capped to the 15 most recently updated repositories in that wider scope.
+
+**Repositories to load** keeps only the most recently updated repositories in that scope, after archived repositories and forks are filtered out. The default is 100. Choose **All** to load every repository, which can take minutes in an organization with thousands of them. Any whole number from 1 to 5000 also works from the command line:
+
+```bash
+omarchy bar set robzolkos.github repositoryLimit 300
+```
+
+Actions scanning only covers loaded repositories, including with **All repositories**.
 
 **All repositories** is also opt-in and starts six paginated Actions request streams per repository on every refresh. Combining it with **Owned and organizations** can consume substantial GitHub API capacity in large organizations. Use **Recent repositories** or **Off** for a bounded scan, and increase the refresh interval when broader monitoring is required.
 

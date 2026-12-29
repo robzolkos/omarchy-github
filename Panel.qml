@@ -41,6 +41,14 @@ Panel {
     { value: "Owned", label: "Owned repositories" },
     { value: "Owned and organizations", label: "Owned and organizations" }
   ]
+  readonly property var repositoryLimitOptions: [
+    { value: "25", label: "25 most recent" },
+    { value: "50", label: "50 most recent" },
+    { value: "100", label: "100 most recent" },
+    { value: "250", label: "250 most recent" },
+    { value: "500", label: "500 most recent" },
+    { value: "All", label: "All (slow with large organizations)" }
+  ]
   readonly property var iconAlertLevelOptions: [
     { value: "Anything new", label: "Anything new" },
     { value: "Only failures", label: "Only failures, dot for waiting items" }
@@ -259,6 +267,7 @@ Panel {
     // A popup left open would float over the card while it flips.
     linkBehaviorDropdown.close()
     repositoryScopeDropdown.close()
+    repositoryLimitDropdown.close()
     refreshIntervalDropdown.close()
     contributionsPositionDropdown.close()
     iconAlertLevelDropdown.close()
@@ -1098,6 +1107,33 @@ Panel {
                 onChanged: function(value) { root.persistSettings({ repositoryScope: value }) }
 
                 Binding on value { value: String(root.setting("repositoryScope", "Owned")) }
+              }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                text: "REPOSITORIES TO LOAD"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+
+              Dropdown {
+                id: repositoryLimitDropdown
+                width: parent.width
+                showLabel: false
+                options: root.repositoryLimitOptions
+                foreground: root.foreground
+                background: Commons.Color.popups.background
+                accent: Commons.Color.accent
+                fontFamily: root.fontFamily
+                onChanged: function(value) { root.persistSettings({ repositoryLimit: value }) }
+
+                Binding on value { value: String(root.setting("repositoryLimit", "100")) }
               }
             }
 

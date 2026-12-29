@@ -10,6 +10,9 @@ bash -n "$HELPER"
 "$HELPER" --help >/dev/null
 if "$HELPER" --action-scan invalid >/dev/null 2>&1; then fail "invalid scan mode succeeded"; fi
 if "$HELPER" --repository-scope invalid >/dev/null 2>&1; then fail "invalid repository scope succeeded"; fi
+for limit in 0 -1 5001 08 some; do
+  if "$HELPER" --repository-limit "$limit" >/dev/null 2>&1; then fail "invalid repository limit accepted: $limit"; fi
+done
 for url in github.example.com http://github.example.com https://user@github.example.com https://github.example.com:443 https://github.example.com/path; do
   if "$HELPER" --github-url "$url" >/dev/null 2>&1; then fail "invalid GitHub origin accepted: $url"; fi
 done
@@ -213,7 +216,7 @@ sort "$GH_TEST_LOG" >"$sandbox/actions-baseline-calls"
 assert_jq '.state == "ready" and .login == "octocat"' "$out" "ready state"
 assert_jq '.repositories|length == 1 and .[0].issues == 3 and .[0].prs == 2 and .[0].stars == 42 and .[0].activeActions == 1' "$out" "repository metrics"
 assert_jq '.repositories[0] | .defaultBranch == "release/preview#1%" and .latestCommit == "0123456789abcdef0123456789abcdef01234567"' "$out" "repository default branch and latest commit"
-grep -q 'repositories(first:100.*defaultBranchRef { name target { oid } }' "$GH_TEST_LOG" || fail "shortcut data was not fetched in the repository query"
+grep -q 'repositories(first:50.*defaultBranchRef { name target { oid } }' "$GH_TEST_LOG" || fail "shortcut data was not fetched in the repository query"
 assert_jq '.notifications|length == 2 and .[0].url == "https://github.com/octocat/hello/pull/7" and .[1].url == "https://github.com/octocat/hello"' "$out" "type-aware notification conversion and fallback"
 assert_jq '.reviewRequests|length == 1 and .[0].repository == "octocat/hello"' "$out" "review requests"
 assert_jq '(.assignedIssues|length == 1) and (.assignedIssues[0].url|endswith("/issues/8"))' "$out" "assigned issues"
@@ -450,5 +453,51 @@ assert_jq '(.warnings|length) > 0 and (.warnings[0]|test("403"))' "$scoped" "Act
 out_no_contrib=$(PATH="$sandbox:$PATH" "$HELPER" --include-contributions false)
 if grep -q 'contributionsCollection\|/contributions' "$GH_TEST_LOG"; then fail "contribution query ran despite --include-contributions false"; fi
 assert_jq '(.contributions.total == 0) and (.contributions.days|length == 0)' "$out_no_contrib" "contribution calendar is empty when disabled"
+
+# Paged repositories: 300 in total, every other one archived. The stub honors
+# the requested page size and cursor, and can fail pages above a given size.
+cat >"$sandbox/gh" <<'GH'
+#!/usr/bin/env bash
+if [[ $1 == auth ]]; then printf '%s\n' 'ghp_test_token_for_cache_identity_1234567890'; exit 0; fi
+if [[ $1 == api && $2 == --include && $3 == /rate_limit ]]; then
+  printf '%s\n\n%s\n' 'HTTP/2.0 200 OK' '{"resources":{"core":{"remaining":5000,"reset":1893456000}}}'
+  exit 0
+fi
+if [[ $1 == api && $2 == graphql && $* == *'viewer { login databaseId repositories('* ]]; then
+  [[ $* =~ first:([0-9]+) ]]; size=${BASH_REMATCH[1]}
+  cursor=${*: -1}; cursor=${cursor#cursor=}; [[ $cursor != null ]] || cursor=0
+  echo "$size $cursor" >>"$GH_TEST_LOG"
+  if ((size > ${GH_MAX_PAGE:-100})); then echo "gh: HTTP ${GH_FAIL_STATUS:-502}" >&2; exit 1; fi
+  jq -n --argjson from "$cursor" --argjson size "$size" '([$from + $size, 300] | min) as $to |
+    {data:{viewer:{login:"octocat",databaseId:123,repositories:{
+      nodes:[range($from; $to) | {name:"r\(.)",nameWithOwner:"octocat/r\(.)",url:"https://github.com/octocat/r\(.)",isArchived:(. % 2 == 1),isFork:false,stargazerCount:0,updatedAt:(1767225600 - . * 60 | todateiso8601),issues:{totalCount:0},pullRequests:{totalCount:0}}],
+      pageInfo:{hasNextPage:($to < 300),endCursor:($to|tostring)}}},rateLimit:{remaining:4000,resetAt:"2030-01-01T00:00:00Z",cost:1}}}'
+  exit 0
+fi
+if [[ $1 == api && $2 == graphql ]]; then printf '%s\n' '{"data":{"search":{"issueCount":0,"nodes":[]}}}'; exit 0; fi
+if [[ ${*: -1} == /search/* ]]; then printf '%s\n' '{"items":[]}'; exit 0; fi
+printf '%s\n' '[]'
+GH
+chmod +x "$sandbox/gh"
+limited() { : >"$GH_TEST_LOG"; PATH="$sandbox:$PATH" "$HELPER" --action-scan off --include-contributions false "$@"; }
+pages() { paste -sd, "$GH_TEST_LOG"; }
+
+limited_out=$(limited)
+assert_jq '(.repositories|length) == 100 and .repositories[99].name == "r198" and (.warnings|length) == 0' "$limited_out" "default limit does not keep the 100 most recent unarchived repositories"
+[[ $(pages) == '50 0,50 50,50 100,50 150' ]] || fail "default limit fetched unneeded pages: $(pages)"
+limited_out=$(limited --repository-limit 30 --include-archived true)
+assert_jq '(.repositories|length) == 30 and .repositories[29].name == "r29"' "$limited_out" "a custom limit is not applied within a page"
+[[ $(pages) == '50 0' ]] || fail "a small limit fetched more than one page: $(pages)"
+limited_out=$(limited --repository-limit All)
+assert_jq '(.repositories|length) == 150' "$limited_out" "All does not load every unarchived repository"
+
+limited_out=$(GH_MAX_PAGE=25 limited --repository-limit 20)
+assert_jq '(.repositories|length) == 20 and (.warnings|length) == 0' "$limited_out" "a server timeout is not retried with a smaller page"
+[[ $(pages) == '50 0,25 0,25 25' ]] || fail "retry did not resume from the same cursor: $(pages)"
+limited_out=$(GH_MAX_PAGE=1 limited)
+assert_jq '.warnings == ["repositories: gh: HTTP 502"]' "$limited_out" "a persistent server failure is not reported"
+[[ $(pages) == '50 0,25 0,12 0' ]] || fail "server failures are not retried exactly twice: $(pages)"
+GH_FAIL_STATUS=403 GH_MAX_PAGE=1 limited >/dev/null
+[[ $(pages) == '50 0' ]] || fail "a client error was retried: $(pages)"
 
 echo "helper tests passed"

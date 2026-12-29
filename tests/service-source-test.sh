@@ -15,6 +15,10 @@ assert_contains 'String(setting("repositoryScope", "Owned")).toLowerCase() === "
   "an unrecognised repository scope no longer falls back to the narrower one"
 assert_contains '"--repository-scope", repositoryMode()' \
   "the repository scope setting is not passed to the helper"
+assert_contains '"--repository-limit", repositoryLimit()' \
+  "the repository limit setting is not passed to the helper"
+assert_contains '[repositoryMode(), repositoryLimit(), includeArchived, includeForks]' \
+  "changing the repository limit does not refresh the dashboard"
 assert_contains $'onIncludeContributionsChanged: {\n        if (settingsReady && includeContributions)\n            refresh();\n    }' \
   "re-enabling contributions does not refresh the cleared calendar"
 assert_contains $'function initialize(initialSettings) {\n        if (settingsReady)\n            return ;\n        settings = initialSettings || {};\n        settingsReady = true;\n        automaticRefresh();' \

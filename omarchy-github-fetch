@@ -10,6 +10,7 @@ include_archived_reviews=false
 include_draft_reviews=false
 include_contributions=true
 repository_scope="owned"
+repository_limit=100
 action_scan="recent"
 action_limit=15
 concurrency=6
@@ -39,6 +40,8 @@ Usage: omarchy-github-fetch [options]
   --repository-scope MODE       owned, or organizations to also list the
                                 repositories you reach through an organization
                                 (default: owned)
+  --repository-limit N          Most recently updated repositories to list,
+                                1-5000, or all (default: 100)
   --action-scan MODE            off, recent, or all (default: recent)
   --action-repo-limit N         Repositories scanned in recent mode (default: 15)
   --concurrency N               Concurrent Actions requests, 1-12 (default: 6)
@@ -69,6 +72,7 @@ while (($#)); do
     --include-draft-reviews) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; include_draft_reviews=$2; shift 2 ;;
     --include-contributions) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; include_contributions=$2; shift 2 ;;
     --repository-scope) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; repository_scope=${2,,}; shift 2 ;;
+    --repository-limit) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; repository_limit=${2,,}; shift 2 ;;
     --action-scan) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; action_scan=${2,,}; shift 2 ;;
     --action-repo-limit) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; action_limit=$2; shift 2 ;;
     --concurrency) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; concurrency=$2; shift 2 ;;
@@ -90,6 +94,7 @@ for check in "${check_runs[@]}"; do
   if [[ ! $check =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+\ [1-9][0-9]{0,17}$ || $check == */.\ * || $check == */..\ * ]]; then echo "invalid --check-run" >&2; exit 2; fi
 done
 if ! integer "$action_limit" || ((action_limit < 1 || action_limit > 500)); then echo "invalid --action-repo-limit" >&2; exit 2; fi
+if [[ $repository_limit != all ]] && { [[ ! $repository_limit =~ ^[1-9][0-9]{0,3}$ ]] || ((repository_limit > 5000)); }; then echo "invalid --repository-limit" >&2; exit 2; fi
 if ! integer "$concurrency" || ((concurrency < 1 || concurrency > 12)); then echo "invalid --concurrency" >&2; exit 2; fi
 if ! integer "$failed_days" || ((failed_days < 1 || failed_days > 30)); then echo "invalid --failed-days" >&2; exit 2; fi
 if ! integer "$failed_limit" || ((failed_limit < 1 || failed_limit > 100)); then echo "invalid --failed-limit" >&2; exit 2; fi
@@ -274,6 +279,7 @@ refresh_policy_fingerprint() {
     "include_draft_reviews=$(normalized_bool "$include_draft_reviews")" \
     "include_contributions=$(normalized_bool "$include_contributions")" \
     "repository_scope=$repository_scope" \
+    "repository_limit=$repository_limit" \
     "action_scan=$action_scan" \
     "action_limit=$action_limit" \
     "failed_days=$failed_days" \
@@ -629,26 +635,40 @@ fi
 cursor=null
 printf '[]\n' >"$tmp/repos.json"
 graphql_ok=true
+if bool "$include_archived"; then archived_filter=true; else archived_filter=false; fi
+if bool "$include_forks"; then fork_filter=true; else fork_filter=false; fi
+# GitHub gives up on a query after about ten seconds. A full page of 100 busy
+# organization repositories takes nearly that long, so ask for fewer at a time
+# and halve the page again when the server still fails.
+page_size=50
+page_retries=2
 while :; do
   # The owner and viewer affiliation filters jointly select repositories in
   # the configured scope, including private repositories reached through an
   # organization. `$cursor` belongs to GraphQL; only validated values expand.
   # shellcheck disable=SC2016
-  if ! page=$(gh api graphql -f query='query($cursor:String) { viewer { login databaseId repositories(first:100,after:$cursor,ownerAffiliations:'"$repository_affiliations"',affiliations:'"$repository_affiliations"',orderBy:{field:UPDATED_AT,direction:DESC}) { nodes { name nameWithOwner url isArchived isFork stargazerCount updatedAt issues(states:OPEN){totalCount} pullRequests(states:OPEN){totalCount} defaultBranchRef { name target { oid } } } pageInfo { hasNextPage endCursor } } } rateLimit { remaining resetAt cost } }' -F cursor="$cursor" 2>"$tmp/graphql.err"); then api_error repositories "$tmp/graphql.err"; graphql_ok=false; break; fi
+  if ! page=$(gh api graphql -f query='query($cursor:String) { viewer { login databaseId repositories(first:'"$page_size"',after:$cursor,ownerAffiliations:'"$repository_affiliations"',affiliations:'"$repository_affiliations"',orderBy:{field:UPDATED_AT,direction:DESC}) { nodes { name nameWithOwner url isArchived isFork stargazerCount updatedAt issues(states:OPEN){totalCount} pullRequests(states:OPEN){totalCount} defaultBranchRef { name target { oid } } } pageInfo { hasNextPage endCursor } } } rateLimit { remaining resetAt cost } }' -F cursor="$cursor" 2>"$tmp/graphql.err"); then
+    if ((page_retries > 0)) && grep -qE 'HTTP 50[0-9]' "$tmp/graphql.err"; then
+      page_retries=$((page_retries - 1)); page_size=$((page_size / 2)); sleep 1; continue
+    fi
+    api_error repositories "$tmp/graphql.err"; graphql_ok=false; break
+  fi
   printf '%s\n' "$page" >"$tmp/page.json"
   login=$(jq -r '.data.viewer.login // ""' "$tmp/page.json")
   account_id=$(jq -r '(.data.viewer.databaseId // "") | tostring' "$tmp/page.json")
-  jq '[.data.viewer.repositories.nodes[] | {name,nameWithOwner,url,archived:.isArchived,fork:.isFork,stars:.stargazerCount,issues:.issues.totalCount,prs:.pullRequests.totalCount,updatedAt,activeActions:0,defaultBranch:(.defaultBranchRef.name // ""),latestCommit:(.defaultBranchRef.target.oid // "")}]' "$tmp/page.json" >"$tmp/page.repos"
+  # Filter before counting, so hidden archives and forks do not use up the limit.
+  jq --argjson archived "$archived_filter" --argjson forks "$fork_filter" '[.data.viewer.repositories.nodes[] | select(($archived or (.isArchived|not)) and ($forks or (.isFork|not))) | {name,nameWithOwner,url,archived:.isArchived,fork:.isFork,stars:.stargazerCount,issues:.issues.totalCount,prs:.pullRequests.totalCount,updatedAt,activeActions:0,defaultBranch:(.defaultBranchRef.name // ""),latestCommit:(.defaultBranchRef.target.oid // "")}]' "$tmp/page.json" >"$tmp/page.repos"
   jq -s '.[0]+.[1]' "$tmp/repos.json" "$tmp/page.repos" >"$tmp/repos.next" && mv "$tmp/repos.next" "$tmp/repos.json"
   jq '.data.rateLimit // null' "$tmp/page.json" >"$tmp/rate.json"
+  [[ $repository_limit == all ]] || (($(jq length "$tmp/repos.json") < repository_limit)) || break
   [[ $(jq -r '.data.viewer.repositories.pageInfo.hasNextPage // false' "$tmp/page.json") == true ]] || break
   cursor=$(jq -r '.data.viewer.repositories.pageInfo.endCursor // empty' "$tmp/page.json")
   [[ -n $cursor ]] || { printf '%s\n' 'repositories: pagination cursor missing' >>"$warnings"; graphql_ok=false; break; }
 done
 [[ -f $tmp/rate.json ]] || printf 'null\n' >"$tmp/rate.json"
-if bool "$include_archived"; then archived_filter=true; else archived_filter=false; fi
-if bool "$include_forks"; then fork_filter=true; else fork_filter=false; fi
-jq --argjson archived "$archived_filter" --argjson forks "$fork_filter" '[.[]|select(($archived or (.archived|not)) and ($forks or (.fork|not)))]' "$tmp/repos.json" >"$tmp/repos.filtered" && mv "$tmp/repos.filtered" "$tmp/repos.json"
+if [[ $repository_limit != all ]]; then
+  jq --argjson limit "$repository_limit" '.[:$limit]' "$tmp/repos.json" >"$tmp/repos.next" && mv "$tmp/repos.next" "$tmp/repos.json"
+fi
 
 # Active states are queried independently and paginated so a busy repository
 # cannot hide a queued run behind 100 completed runs. Completed runs are
